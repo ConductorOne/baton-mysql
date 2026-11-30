@@ -61,11 +61,18 @@ The two are alternatives, not layers: an account granted `BACKUP_ADMIN ON *.* WI
 OPTION` holds `backup_admin_with_grant` and nothing else, because MySQL stores one row
 and marks it.
 
-Static privileges, which are the ones held on a server, a database, a table or a column,
-work differently. MySQL records the grant option once for the whole scope, not once per
+Static privileges, which are the ones held on a server, a database or a table, work
+differently. MySQL records the grant option once for the whole scope, not once per
 privilege, so the connector reports it as a `grant` entitlement of its own beside the
 privileges themselves. An account granted `SELECT, INSERT ON mydb.* WITH GRANT OPTION`
 holds `select`, `insert` and `grant` on that database.
+
+A column has neither shape. MySQL accepts `WITH GRANT OPTION` on a column grant, but it
+stores the option at table scope, in `mysql.tables_priv`, so the connector reports it as
+`grant` on the table and never on the column. The `grant` entitlement published on a
+column stands instead for the four privileges `mysql.columns_priv` can hold: granting it
+grants `SELECT`, `INSERT`, `UPDATE` and `REFERENCES` on that column, and revoking it
+revokes all four.
 
 Granting `<privilege>_with_grant` adds the `WITH GRANT OPTION` clause to the statement.
 Revoking it removes the privilege, and the grant option with it, because that is the
