@@ -101,11 +101,11 @@ func (c *Client) GrantRoutinePrivilege(ctx context.Context, privilege string, sc
 		return err
 	}
 
-	schemaEsc, err := escapeMySQLIdent(schema)
+	schemaEsc, err := quoteMySQLIdent(schema)
 	if err != nil {
 		return err
 	}
-	routineNameEsc, err := escapeMySQLIdent(routineName)
+	routineNameEsc, err := quoteMySQLIdent(routineName)
 	if err != nil {
 		return err
 	}
@@ -131,11 +131,11 @@ func (c *Client) RevokeRoutinePrivilege(ctx context.Context, privilege string, s
 		return err
 	}
 
-	schemaEsc, err := escapeMySQLIdent(schema)
+	schemaEsc, err := quoteMySQLIdent(schema)
 	if err != nil {
 		return err
 	}
-	routineNameEsc, err := escapeMySQLIdent(routineName)
+	routineNameEsc, err := quoteMySQLIdent(routineName)
 	if err != nil {
 		return err
 	}

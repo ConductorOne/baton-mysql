@@ -20,6 +20,15 @@ func escapeMySQLIdent(ident string) (string, error) {
 	return strings.Join(parts, "."), nil
 }
 
+// quoteMySQLIdent quotes one identifier. A dot stays inside the quotes, so a
+// routine named p.q is `p.q` and not `p`.`q`.
+func quoteMySQLIdent(ident string) (string, error) {
+	if ident == "" {
+		return "", fmt.Errorf("invalid identifier: %s", ident)
+	}
+	return "`" + strings.ReplaceAll(ident, "`", "``") + "`", nil
+}
+
 // Helper for user/host. Backslash is excluded because it would escape the closing quote.
 var validUserHost = regexp.MustCompile(`^[a-zA-Z0-9_%.@:/ \-]+$`)
 

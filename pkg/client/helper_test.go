@@ -125,3 +125,16 @@ func TestQuoteAccounts(t *testing.T) {
 		})
 	}
 }
+
+func TestQuoteMySQLIdent(t *testing.T) {
+	got, err := quoteMySQLIdent("p.q")
+	require.NoError(t, err)
+	require.Equal(t, "`p.q`", got)
+
+	split, err := escapeMySQLIdent("db.t")
+	require.NoError(t, err)
+	require.Equal(t, "`db`.`t`", split)
+
+	_, err = quoteMySQLIdent("")
+	require.Error(t, err)
+}
