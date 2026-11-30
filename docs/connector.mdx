@@ -1,8 +1,8 @@
 ---
 title: "Set up a MySQL connector"
 og:title: "Set up a MySQL connector"
-description: "ConductorOne provides identity governance for MySQL. Integrate your MySQL instance with ConductorOne to run user access reviews (UARs), enable just-in-time access requests, and automatically provision and deprovision access."
-og:description: "ConductorOne provides identity governance for MySQL. Integrate your MySQL instance with ConductorOne to run user access reviews (UARs), enable just-in-time access requests, and automatically provision and deprovision access."
+description: "C1 provides identity governance for MySQL. Integrate your MySQL instance with C1 to run user access reviews (UARs), enable just-in-time access requests, and automatically provision and deprovision access."
+og:description: "C1 provides identity governance for MySQL. Integrate your MySQL instance with C1 to run user access reviews (UARs), enable just-in-time access requests, and automatically provision and deprovision access."
 sidebarTitle: "MySQL"
 ---
 
@@ -29,12 +29,12 @@ The MySQL connector syncs the following resources:
 - Columns are synced as sub-resources of tables when the `--expand-columns` flag is configured.
 - Provisioning supports user and host names made of letters, digits, spaces, and the characters `_ % . @ : / -`. The connector syncs accounts whose user or host contains any other character, such as a quote or a backslash, but rejects provisioning requests for them with `baton-mysql: unsupported characters in user/host`.
 - The connector syncs the anonymous account (an empty user name) but rejects provisioning requests for it, because a grant to it applies to every user connecting from its host. The error is `baton-mysql: anonymous account ''@'<host>' cannot be provisioned`.
-- When ConductorOne creates a MySQL user, the connector generates a random password and returns it to ConductorOne. The connector escapes the password according to the server's `sql_mode`, so the password works whether or not `NO_BACKSLASH_ESCAPES` is set.
+- When C1 creates a MySQL user, the connector generates a random password and returns it to C1. The connector escapes the password according to the server's `sql_mode`, so the password works whether or not `NO_BACKSLASH_ESCAPES` is set.
 
 ## Gather MySQL credentials
 
 <Warning>
-  The ConductorOne connector requires a dedicated MySQL user with `SELECT`
+  The C1 connector requires a dedicated MySQL user with `SELECT`
   privileges on the `mysql` system database tables that contain privilege
   information. Creating a least-privilege user is strongly recommended over
   using a root account.
@@ -110,10 +110,10 @@ The MySQL connector syncs the following resources:
     ```
   </Step>
   <Step>
-    If you want ConductorOne to provision access, grant the connector user the privileges it needs to make changes. Skip this step for a read-only connector.
+    If you want C1 to provision access, grant the connector user the privileges it needs to make changes. Skip this step for a read-only connector.
 
     - `CREATE USER` lets the connector create and delete MySQL users.
-    - To grant or revoke a privilege, the connector user must hold that same privilege `WITH GRANT OPTION` at the same scope (server, database, table, column, or routine). Scope these grants to the databases ConductorOne manages. For example, to let the connector create users and grant `SELECT` and `INSERT` on the `mydb` database:
+    - To grant or revoke a privilege, the connector user must hold that same privilege `WITH GRANT OPTION` at the same scope (server, database, table, column, or routine). Scope these grants to the databases C1 manages. For example, to let the connector create users and grant `SELECT` and `INSERT` on the `mydb` database:
 
       ```sql
       GRANT CREATE USER ON *.* TO conductorone;
@@ -148,7 +148,7 @@ That's it! You now have the credentials needed to configure the connector.
 ## Configure the MySQL connector
 
 <Warning>
-  You must have the **Connector Administrator** or **Super Administrator** role in ConductorOne to add a connector. MySQL is a self-hosted connector — you run the Baton binary in your own infrastructure. You will need:
+  You must have the **Connector Administrator** or **Super Administrator** role in C1 to add a connector. MySQL is a self-hosted connector — you run the Baton binary in your own infrastructure. You will need:
 
   - MySQL connection string (`user:password@tcp(host:port)/`)
   - A C1 Client ID and Client Secret (obtained in Step 1 below)
@@ -161,11 +161,11 @@ That's it! You now have the credentials needed to configure the connector.
 
 ### Step 1
 
-Add a Baton connector in ConductorOne and rotate credentials to get a C1 Client ID and Client Secret.
+Add a Baton connector in C1 and rotate credentials to get a C1 Client ID and Client Secret.
 
 <Steps>
   <Step>
-    In ConductorOne, go to **Connectors** → **Add connector** → **Baton**.
+    In C1, go to **Connectors** → **Add connector** → **Baton**.
   </Step>
   <Step>
     Name the connector and set an owner, then save.
@@ -213,10 +213,17 @@ The supported environment variables are:
 account that cannot read `mysql.procs_priv`. With it off, routines and their entitlements
 still sync, they carry no grants, and the connector refuses to grant or revoke a routine
 privilege rather than make a change the next sync would undo. Turning it off after it has
-been on makes the next sync report no routine grants, which ConductorOne reads as a
+been on makes the next sync report no routine grants, which C1 reads as a
 revocation of every one of them.
+C1 keeps offering routine access while the flag is off, because the catalog
+does not know which entitlements a connector can act on. A request made then is refused
+by the connector and the task closes with an error; nothing is granted.
 
-To let ConductorOne provision access with this connector, add the following line to the secret's `stringData`. Without it, the connector syncs but rejects grant, revoke, account creation, and account deletion requests.
+A routine resource is identified by its schema and its name joined with a dot. A schema
+whose own name holds a dot resolves to a different routine than the privilege names, so
+privileges on its routines are left out of the sync and a log line names the schema.
+
+To let C1 provision access with this connector, add the following line to the secret's `stringData`. Without it, the connector syncs but rejects grant, revoke, account creation, and account deletion requests.
 
 ```yaml
   BATON_PROVISIONING: "true"
@@ -247,7 +254,7 @@ spec:
 
 ### Step 3
 
-Apply the manifests and verify the connector appears as **Connected** in ConductorOne.
+Apply the manifests and verify the connector appears as **Connected** in C1.
 
 ```bash
 kubectl apply -f baton-mysql-secret.yaml
@@ -255,5 +262,5 @@ kubectl apply -f baton-mysql-deployment.yaml
 ```
 
 <Tip>
-  Download the `baton-mysql` binary and packages from the [ConductorOne distribution center](https://dist.conductorone.com/ConductorOne/baton-mysql).
+  Download the `baton-mysql` binary and packages from the [C1 distribution center](https://dist.conductorone.com/ConductorOne/baton-mysql).
 </Tip>

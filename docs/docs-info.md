@@ -24,7 +24,7 @@ Yes.
 |----------|-------|--------|--------|--------|
 | **Database privileges** | ✅ Grants a privilege on a database to a user | ✅ Revokes a privilege on a database from a user | - | - |
 | **Table privileges** | ✅ Grants a privilege on a table to a user | ✅ Revokes a privilege on a table from a user | - | - |
-| **Routine privileges** | ✅ Grants a privilege on a routine to a user or role | ✅ Revokes a privilege on a routine from a user or role | - | - |
+| **Routine privileges** | ✅ Grants a privilege on a routine to a user or role (requires `--sync-routine-grants`) | ✅ Revokes a privilege on a routine from a user or role (requires `--sync-routine-grants`) | - | - |
 | **Role assignments** | ✅ Assigns a role to a user (MySQL 8+ only) | ✅ Removes a role from a user (MySQL 8+ only) | - | - |
 | **User accounts** | - | - | ✅ Creates a new MySQL user with a generated password | ✅ Drops a MySQL user account |
 
@@ -71,6 +71,10 @@ reports no routine grants, and ConductorOne reads their absence as a revocation 
 one of them. The routine resources and their entitlements survive either way, since the
 flag gates only the read.
 
+ConductorOne keeps offering routine access while the flag is off, because the catalog
+does not know which entitlements a connector can act on. A request made then is refused
+by the connector and the task closes with an error; nothing is granted.
+
 ### Routines That Share a Name
 
 MySQL allows a schema to hold a stored procedure and a stored function under the same
@@ -79,6 +83,13 @@ schema and name, so both routines answer to one resource. Privileges on such a r
 left out of the sync, and a grant or revoke against it returns an error naming the
 ambiguity rather than acting on one of the two. Routines whose name is unique within their
 schema, which is the usual case, are unaffected.
+
+### Schemas Whose Name Holds a Dot
+
+A routine resource is identified by its schema and its name joined with a dot, so a
+schema whose own name holds one resolves to a different routine than the privilege
+names. Privileges on the routines of such a schema are left out of the sync, and a log
+line names the schema. Rename the schema to sync them.
 
 ### API Documentation Links
 
