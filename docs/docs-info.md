@@ -54,16 +54,23 @@ The connection string format is: `username:password@tcp(hostname:3306)/`
 
 ### Privileges Held With GRANT OPTION
 
-A privilege held `WITH GRANT OPTION` is reported as one entitlement,
-`<privilege>_with_grant`, and the plain `<privilege>` entitlement is not reported for
-that account at the same scope. The two are alternatives, not layers: an account granted
-`BACKUP_ADMIN ON *.* WITH GRANT OPTION` holds `backup_admin_with_grant` and nothing else,
-because MySQL stores one row and marks it.
+This applies to dynamic privileges, which MySQL records one by one. A dynamic privilege
+held `WITH GRANT OPTION` is reported as one entitlement, `<privilege>_with_grant`, and
+the plain `<privilege>` entitlement is not reported for that account at the same scope.
+The two are alternatives, not layers: an account granted `BACKUP_ADMIN ON *.* WITH GRANT
+OPTION` holds `backup_admin_with_grant` and nothing else, because MySQL stores one row
+and marks it.
+
+Static privileges, which are the ones held on a server, a database, a table or a column,
+work differently. MySQL records the grant option once for the whole scope, not once per
+privilege, so the connector reports it as a `grant` entitlement of its own beside the
+privileges themselves. An account granted `SELECT, INSERT ON mydb.* WITH GRANT OPTION`
+holds `select`, `insert` and `grant` on that database.
 
 Granting `<privilege>_with_grant` adds the `WITH GRANT OPTION` clause to the statement.
 Revoking it removes the privilege, and the grant option with it, because that is the
-access the entitlement stands for. To leave an account holding a privilege without the
-grant option, revoke `<privilege>_with_grant` and grant `<privilege>`.
+access the entitlement stands for. To leave an account holding a dynamic privilege
+without the grant option, revoke `<privilege>_with_grant` and grant `<privilege>`.
 
 ### API Documentation Links
 

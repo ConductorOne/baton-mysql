@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"google.golang.org/grpc/codes"
@@ -77,6 +78,29 @@ func (c *Client) registeredPrivileges(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("list privileges: %w", err)
 	}
 	return names, nil
+}
+
+// columnPrivilegeNames are the privileges MySQL accepts at column scope, in the
+// spelling SHOW PRIVILEGES returns.
+var columnPrivilegeNames = []string{"SELECT", "INSERT", "UPDATE", "REFERENCES"}
+
+// ColumnPrivileges resolves an entitlement slug to the privilege names a column
+// statement takes. MySQL has no grant option of its own at column scope, so the slug
+// "grant" stands for all four privileges held with it.
+func (c *Client) ColumnPrivileges(ctx context.Context, slug string) ([]string, error) {
+	if strings.ToLower(slug) == grantPrivilege {
+		return slices.Clone(columnPrivilegeNames), nil
+	}
+
+	name, _, err := c.SQLPrivilege(ctx, slug)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(columnPrivilegeNames, name) {
+		return nil, status.Errorf(codes.InvalidArgument, "privilege %q cannot be held on a column", slug)
+	}
+
+	return []string{name}, nil
 }
 
 func (c *Client) SQLPrivilege(ctx context.Context, slug string) (string, bool, error) {
