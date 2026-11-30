@@ -29,8 +29,10 @@ func splitGrantSuffix(slug string) (string, bool) {
 }
 
 // privilegeAliases maps a published entitlement slug to the key of the privilege the
-// server registers, for a slug whose spelling cannot be corrected. The slug is part of
-// the entitlement ID, so renaming it would re-key every grant that holds it.
+// server registers, for a slug whose spelling is wrong. Correcting the slug changes the
+// entitlement ID, which is a catalogue change rather than one this lookup can make, so
+// the alias is what lets a request against the published entitlement reach the right
+// privilege.
 var privilegeAliases = map[string]string{
 	"nbdstoreduser": "ndbstoreduser",
 }
