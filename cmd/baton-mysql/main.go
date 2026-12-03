@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"github.com/conductorone/baton-mysql/pkg/connector"
+	"github.com/conductorone/baton-sdk/pkg/cli"
 	"github.com/conductorone/baton-sdk/pkg/config"
 	"github.com/conductorone/baton-sdk/pkg/connectorbuilder"
 	"github.com/conductorone/baton-sdk/pkg/connectorrunner"
@@ -21,7 +22,7 @@ var version = "dev"
 func main() {
 	ctx := context.Background()
 
-	_, cmd, err := config.DefineConfiguration(
+	_, cmd, err := config.DefineConfigurationV2(
 		ctx,
 		"baton-mysql",
 		getConnector,
@@ -50,7 +51,7 @@ func main() {
 	}
 }
 
-func getConnector(ctx context.Context, v *viper.Viper) (sdkTypes.ConnectorServer, error) {
+func getConnector(ctx context.Context, v *viper.Viper, runTimeOpts cli.RunTimeOpts) (sdkTypes.ConnectorServer, error) {
 	l := ctxzap.Extract(ctx)
 	if err := ValidateConfig(v); err != nil {
 		return nil, err
@@ -63,6 +64,7 @@ func getConnector(ctx context.Context, v *viper.Viper) (sdkTypes.ConnectorServer
 		v.GetStringSlice(ExpandColumns.FieldName),
 		v.GetBool(CollapseUsers.FieldName),
 		v.GetBool(SyncRoutineGrants.FieldName),
+		&cli.ConnectorOpts{SyncResourceTypeIDs: runTimeOpts.SyncResourceTypeIDs},
 	)
 	if err != nil {
 		l.Error("error creating connector builder", zap.Error(err))

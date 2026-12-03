@@ -88,8 +88,8 @@ schema, which is the usual case, are unaffected.
 
 A routine resource is identified by its schema and its name joined with a dot, so a
 schema whose own name holds one resolves to a different routine than the privilege
-names. Privileges on the routines of such a schema are left out of the sync, and a log
-line names the schema. Rename the schema to sync them.
+names. Privileges on the routines of such a schema are left out of the sync, and a
+warning names each affected routine. Rename the schema to sync them.
 
 ### API Documentation Links
 

@@ -124,7 +124,8 @@
     },
     {
       "name": "sync-routine-grants",
-      "description": "Sync privileges held on stored procedures and functions. Requires SELECT on mysql.procs_priv $(BATON_SYNC_ROUTINE_GRANTS)",
+      "displayName": "Sync Routine Grants",
+      "description": "Sync privileges held on stored procedures and functions. Requires SELECT on mysql.procs_priv.",
       "boolField": {}
     }
   ]

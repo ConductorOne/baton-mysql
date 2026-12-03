@@ -30,7 +30,8 @@ var (
 	)
 	SyncRoutineGrants = field.BoolField(
 		"sync-routine-grants",
-		field.WithDescription("Sync privileges held on stored procedures and functions. Requires SELECT on mysql.procs_priv $(BATON_SYNC_ROUTINE_GRANTS)"),
+		field.WithDisplayName("Sync Routine Grants"),
+		field.WithDescription("Sync privileges held on stored procedures and functions. Requires SELECT on mysql.procs_priv."),
 		field.WithDefaultValue(false),
 		field.WithRequired(false),
 	)

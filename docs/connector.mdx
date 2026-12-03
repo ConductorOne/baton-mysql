@@ -96,7 +96,7 @@ The MySQL connector syncs the following resources:
     ```
   </Step>
   <Step>
-    Only if you run the connector with `--sync-routine-grants` (or `BATON_SYNC_ROUTINE_GRANTS=true`), make sure it can read the routine privilege table. The `GRANT SELECT ON *.*` in the next step already covers it; run the statement below only for an account scoped more narrowly than that. Without the flag the connector does not read this table, routines sync without their privilege grants, and it refuses to grant or revoke them.
+    If you set `BATON_SYNC_ROUTINE_GRANTS`, grant read access to the routine privilege table:
 
     ```sql
     GRANT SELECT (Host, User, Db, Routine_name, Routine_type, Proc_priv) ON mysql.procs_priv TO conductorone;
@@ -209,19 +209,13 @@ The supported environment variables are:
 
 {/* AUTO-GENERATED:END - config-params */}
 
-`BATON_SYNC_ROUTINE_GRANTS` is off by default so that an upgrade changes nothing for an
-account that cannot read `mysql.procs_priv`. With it off, routines and their entitlements
-still sync, they carry no grants, and the connector refuses to grant or revoke a routine
-privilege rather than make a change the next sync would undo. Turning it off after it has
-been on makes the next sync report no routine grants, which C1 reads as a
-revocation of every one of them.
-C1 keeps offering routine access while the flag is off, because the catalog
-does not know which entitlements a connector can act on. A request made then is refused
-by the connector and the task closes with an error; nothing is granted.
+With `BATON_SYNC_ROUTINE_GRANTS` off, routines and their entitlements still sync without grants, and the connector rejects routine grant and revoke requests with `baton-mysql: routine privileges are not synced, so granting or revoking one would be undone by the next sync. Set --sync-routine-grants (BATON_SYNC_ROUTINE_GRANTS) to manage them`.
 
-A routine resource is identified by its schema and its name joined with a dot. A schema
-whose own name holds a dot resolves to a different routine than the privilege names, so
-privileges on its routines are left out of the sync and a log line names the schema.
+Turning the flag off after it has been on removes every routine grant from C1 on the next
+sync. The privileges stay in MySQL.
+
+Privileges on routines in a schema whose name contains a dot are not synced, and the
+connector logs a warning naming each affected routine. Rename the schema to sync them.
 
 To let C1 provision access with this connector, add the following line to the secret's `stringData`. Without it, the connector syncs but rejects grant, revoke, account creation, and account deletion requests.
 

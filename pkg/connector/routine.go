@@ -86,21 +86,21 @@ var routinePrivileges = map[string]string{
 func parseRoutineEntitlement(entitlementID string) (string, string, string, error) {
 	parts := strings.SplitN(entitlementID, ":", 4)
 	if len(parts) != 4 {
-		return "", "", "", fmt.Errorf("baton-mysql: invalid entitlement ID: %s", entitlementID)
+		return "", "", "", status.Errorf(codes.InvalidArgument, "baton-mysql: invalid entitlement ID: %s", entitlementID)
 	}
 
 	if parts[2] != resourceTypeRoutine.Id {
-		return "", "", "", fmt.Errorf("baton-mysql: unsupported resource kind in entitlement ID: %s", entitlementID)
+		return "", "", "", status.Errorf(codes.InvalidArgument, "baton-mysql: unsupported resource kind in entitlement ID: %s", entitlementID)
 	}
 
 	privilege, ok := routinePrivileges[strings.ToLower(parts[1])]
 	if !ok {
-		return "", "", "", fmt.Errorf("baton-mysql: unsupported privilege for routine: %s", parts[1])
+		return "", "", "", status.Errorf(codes.InvalidArgument, "baton-mysql: unsupported privilege for routine: %s", parts[1])
 	}
 
 	schema, routineName, found := strings.Cut(parts[3], ".")
 	if !found || schema == "" || routineName == "" {
-		return "", "", "", fmt.Errorf("baton-mysql: invalid routine name, expected schema.name: %s", parts[3])
+		return "", "", "", status.Errorf(codes.InvalidArgument, "baton-mysql: invalid routine name, expected schema.name: %s", parts[3])
 	}
 
 	return privilege, schema, routineName, nil
@@ -127,10 +127,10 @@ func (s *routineSyncer) routineAccount(principal *v2.Resource) (string, error) {
 	case resourceTypeUser.Id:
 	case resourceTypeRole.Id:
 		if !s.client.IsVersion8() {
-			return "", fmt.Errorf("baton-mysql: roles require MySQL 8")
+			return "", status.Error(codes.FailedPrecondition, "baton-mysql: roles require MySQL 8")
 		}
 	default:
-		return "", fmt.Errorf("baton-mysql: can only grant routine permissions to users and roles, got %s", principal.Id.ResourceType)
+		return "", status.Errorf(codes.InvalidArgument, "baton-mysql: can only grant routine permissions to users and roles, got %s", principal.Id.ResourceType)
 	}
 
 	return principalAccount(principal.Id)
