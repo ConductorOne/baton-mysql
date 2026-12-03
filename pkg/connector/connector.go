@@ -8,6 +8,7 @@ import (
 
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
 	"github.com/conductorone/baton-sdk/pkg/annotations"
+	"github.com/conductorone/baton-sdk/pkg/cli"
 	"github.com/conductorone/baton-sdk/pkg/connectorbuilder"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
@@ -21,10 +22,12 @@ func titleCase(s string) string {
 
 // Connector implements the ConnectorServer interface for syncing with a MySQL server.
 type Connector struct {
-	client        *client.Client
-	skipDbs       map[string]struct{}
-	expandCols    map[string]struct{}
-	collapseUsers bool
+	client            *client.Client
+	skipDbs           map[string]struct{}
+	expandCols        map[string]struct{}
+	collapseUsers     bool
+	syncRoutineGrants bool
+	syncOpts          *cli.ConnectorOpts
 }
 
 // Metadata returns metadata about the connector. This currently includes the hostname for the server.
@@ -71,16 +74,18 @@ func (c *Connector) Asset(ctx context.Context, asset *v2.AssetRef) (string, io.R
 }
 
 func (c *Connector) ResourceSyncers(ctx context.Context) []connectorbuilder.ResourceSyncer {
+	readRoutineGrants := c.syncRoutineGrants && (c.syncOpts == nil || c.syncOpts.WillSyncResourceType(resourceTypeRoutine.Id))
+
 	syncers := []connectorbuilder.ResourceSyncer{
 		newServerSyncer(c.client),
 		newDatabaseSyncer(c.client, c.skipDbs),
 		newTableSyncer(c.client, c.expandCols),
-		newRoutineSyncer(c.client),
-		newUserSyncer(c.client, c.skipDbs, c.expandCols, c.collapseUsers),
+		newRoutineSyncer(c.client, c.syncRoutineGrants),
+		newUserSyncer(c.client, c.skipDbs, c.expandCols, c.collapseUsers, readRoutineGrants),
 	}
 
 	if c.client != nil && c.client.IsVersion8() {
-		syncers = append(syncers, newRoleSyncer(c.client, c.skipDbs, c.expandCols))
+		syncers = append(syncers, newRoleSyncer(c.client, c.skipDbs, c.expandCols, readRoutineGrants))
 	}
 
 	if len(c.expandCols) > 0 {
@@ -91,7 +96,15 @@ func (c *Connector) ResourceSyncers(ctx context.Context) []connectorbuilder.Reso
 }
 
 // New returns a new MySQL connector.
-func New(ctx context.Context, dsn string, skipDbs []string, expandColumns []string, collapseUsers bool) (*Connector, error) {
+func New(
+	ctx context.Context,
+	dsn string,
+	skipDbs []string,
+	expandColumns []string,
+	collapseUsers bool,
+	syncRoutineGrants bool,
+	syncOpts *cli.ConnectorOpts,
+) (*Connector, error) {
 	c, err := client.New(ctx, dsn)
 	if err != nil {
 		return nil, err
@@ -105,10 +118,16 @@ func New(ctx context.Context, dsn string, skipDbs []string, expandColumns []stri
 	for _, table := range expandColumns {
 		expandCols[table] = struct{}{}
 	}
+	if syncOpts == nil {
+		syncOpts = &cli.ConnectorOpts{}
+	}
+
 	return &Connector{
-		client:        c,
-		skipDbs:       dbs,
-		expandCols:    expandCols,
-		collapseUsers: collapseUsers,
+		client:            c,
+		skipDbs:           dbs,
+		expandCols:        expandCols,
+		collapseUsers:     collapseUsers,
+		syncRoutineGrants: syncRoutineGrants,
+		syncOpts:          syncOpts,
 	}, nil
 }

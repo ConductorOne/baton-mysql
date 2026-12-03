@@ -98,7 +98,13 @@ GRANT SELECT (Host, User, Select_priv, Insert_priv, Update_priv,  Delete_priv, C
 GRANT SELECT (FROM_HOST, FROM_USER, TO_HOST, TO_USER, WITH_ADMIN_OPTION) ON mysql.role_edges TO conductorone;
 ```
 
-3. Grant your new user SELECT on each of the databases that you would like the connector to scan. In all likelihood, you will want this to be all databases. The connector does not look at any data within the databases, but `SELECT` is required in order to introspect the various schemas.
+3. If you set `--sync-routine-grants` (or `BATON_SYNC_ROUTINE_GRANTS=true`), grant read access to the routine privilege table.
+
+```mysql
+GRANT SELECT (Host, User, Db, Routine_name, Routine_type, Proc_priv) ON mysql.procs_priv TO conductorone;
+```
+
+4. Grant your new user SELECT on each of the databases that you would like the connector to scan. In all likelihood, you will want this to be all databases. The connector does not look at any data within the databases, but `SELECT` is required in order to introspect the various schemas.
 
 ```mysql
 GRANT SELECT ON *.* TO conductorone;
@@ -108,7 +114,7 @@ GRANT SELECT ON *.* TO conductorone;
 
 With `--provisioning` (or `BATON_PROVISIONING=true`), `baton-mysql` can:
 
-- Grant and revoke privileges on servers, databases, tables, columns (with `--expand-columns`) and routines, and role memberships and proxy access on MySQL 8+.
+- Grant and revoke privileges on servers, databases, tables, columns (with `--expand-columns`) and routines (with `--sync-routine-grants`), and role memberships and proxy access on MySQL 8+.
 - Create and delete users. The connector generates a random password for each new user and escapes it according to the server's `sql_mode`.
 
 Provisioning needs write privileges on top of the read access above: `CREATE USER` to create and delete users, each privilege to be granted held `WITH GRANT OPTION` at the same scope, `ROLE_ADMIN` for role memberships on MySQL 8+, and `PROXY ... WITH GRANT OPTION` on a role's account for proxy access to it. Scope the `WITH GRANT OPTION` grants to the databases ConductorOne manages; the example uses `mydb`.
@@ -154,6 +160,7 @@ Flags:
       --log-level string           The log level: debug, info, warn, error ($BATON_LOG_LEVEL) (default "info")
   -p, --provisioning               This must be set in order for provisioning actions to be enabled. ($BATON_PROVISIONING)
       --skip-database strings      Skip syncing privileges from these databases ($BATON_SKIP_DATABASE)
+      --sync-routine-grants        Sync privileges held on stored procedures and functions. Requires SELECT on mysql.procs_priv.
   -v, --version                    version for baton-mysql
 
 Use "baton-mysql [command] --help" for more information about a command.
