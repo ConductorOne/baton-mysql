@@ -26,6 +26,8 @@ The MySQL connector syncs the following resources:
 **Notes:**
 
 - Roles are synced and their privilege assignments can be granted and revoked on **MySQL 8+** only. The role resource type is enabled automatically when a MySQL 8 server is detected.
+- The connector provisions role memberships for users only. It syncs a role granted to another role, but rejects grant and revoke requests for that membership with `can only grant role entitlements to users`.
+- A user who holds a role appears as a grantee of that role's **Role Member** entitlement. Earlier versions of the connector attached role membership grants to the holder instead, so the first sync after upgrading replaces every existing role membership grant in ConductorOne.
 - Columns are synced as sub-resources of tables when the `--expand-columns` flag is configured.
 - Provisioning supports user and host names made of letters, digits, spaces, and the characters `_ % . @ : / -`. The connector syncs accounts whose user or host contains any other character, such as a quote or a backslash, but rejects provisioning requests for them with `baton-mysql: unsupported characters in user/host`.
 - The connector syncs the anonymous account (an empty user name) but rejects provisioning requests for it, because a grant to it applies to every user connecting from its host. The error is `baton-mysql: anonymous account ''@'<host>' cannot be provisioned`.
@@ -96,7 +98,7 @@ The MySQL connector syncs the following resources:
     ```
   </Step>
   <Step>
-    Grant `SELECT` on all databases. This grant is required: the connector uses it to list databases and introspect their schemas, and it covers `mysql.proxies_priv`, which the column grants above do not include. The connector does not read the data in your tables.
+    Grant `SELECT` on all databases. This grant is required: the connector uses it to list databases and introspect their schemas, and it covers `mysql.proxies_priv`, which the column grants above do not include. Scoping it to individual databases instead fails the sync. The connector does not read the data in your tables.
 
     ```sql
     GRANT SELECT ON *.* TO conductorone;
@@ -195,7 +197,7 @@ The supported environment variables are:
 - **BATON_CONNECTION_STRING** (required): MySQL connection string in DSN format, e.g. `user:password@tcp(host:3306)/`
 - **BATON_SKIP_DATABASE**: Comma-separated list of database names to exclude from the sync.
 - **BATON_EXPAND_COLUMNS**: Comma-separated list of tables (in `db.table` format) whose column-level privileges should be surfaced as individual entitlements.
-- **BATON_COLLAPSE_USERS**: When `true`, combines `user@host` pairs that share the same username into a single identity.
+- **BATON_COLLAPSE_USERS**: When `true`, combines `user@host` pairs that share the same username into a single identity. Enabling it on a connector that has already synced reduces its account and grant counts, so ConductorOne holds the next sync until an administrator clicks **Confirm changes** on the connector page.
 
 {/* AUTO-GENERATED:END - config-params */}
 
