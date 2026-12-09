@@ -125,9 +125,9 @@ The connector syncs, but does not provision, accounts whose user or host contain
 Grant and revoke also have these limits:
 
 - Database, table, column, and routine names must be made of letters, digits, and `_`.
-- The connector provisions a server privilege only when the server lists it in `SHOW PRIVILEGES`, so plugin privileges such as `FIREWALL_ADMIN` fail with `unrecognized privilege` on a server without the plugin. The connector rejects the server's `proxy` entitlement and provisions proxy access on a role's account instead.
-- Revoking `<privilege>_with_grant` removes the privilege together with its grant option.
-- The column `grant` entitlement grants and revokes `SELECT`, `INSERT`, `UPDATE`, and `REFERENCES` together. After the next sync the account appears on those four column entitlements and not on `grant`.
+- The connector provisions a server privilege only when the server lists it in `SHOW PRIVILEGES`, so plugin privileges such as `FIREWALL ADMIN *.*` fail with `unrecognized privilege` on a MySQL 8 server without the plugin. The connector rejects the server's `PROXY *.*` and `GRANT PROXY *.*` entitlements and provisions proxy access through a role's `PROXY <role>` entitlement instead.
+- Revoking a server's `GRANT <PRIVILEGE> *.*` entitlement removes the privilege together with its grant option.
+- A column's `GRANT (<column>)` entitlement grants and revokes `SELECT`, `INSERT`, `UPDATE`, and `REFERENCES` together. After the next sync the account appears on those four column entitlements and not on `GRANT (<column>)`.
 
 # Contributing, Support and Issues
 
