@@ -122,6 +122,13 @@ GRANT PROXY ON 'app_role'@'%' TO conductorone WITH GRANT OPTION;
 
 The connector syncs, but does not provision, accounts whose user or host contains a character other than letters, digits, spaces and `_ % . @ : / -`, and the anonymous account (empty user name).
 
+Grant and revoke also have these limits:
+
+- Database, table, column, and routine names must be made of letters, digits, and `_`.
+- The connector provisions a server privilege only when the server lists it in `SHOW PRIVILEGES`, so plugin privileges such as `FIREWALL_ADMIN` fail with `unrecognized privilege` on a server without the plugin. The connector rejects the server's `proxy` entitlement and provisions proxy access on a role's account instead.
+- Revoking `<privilege>_with_grant` removes the privilege together with its grant option.
+- The column `grant` entitlement grants and revokes `SELECT`, `INSERT`, `UPDATE`, and `REFERENCES` together. After the next sync the account appears on those four column entitlements and not on `grant`.
+
 # Contributing, Support and Issues
 
 We started Baton because we were tired of taking screenshots and manually building spreadsheets. We welcome contributions, and ideas, no matter how small -- our goal is to make identity and permissions sprawl less painful for everyone. If you have questions, problems, or ideas: Please open a Github Issue!
