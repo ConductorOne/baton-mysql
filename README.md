@@ -4,7 +4,7 @@
 
 `baton-mysql` is a connector for MySQL 5.7 and 8.\* built using the [Baton SDK](https://github.com/conductorone/baton-sdk). It connects to your MySQL cluster and syncs privilege information about what access is granted to various users and roles.
 
-Check out [Baton](https://github.com/conductorone/baton) to learn more about the project in general.
+Check out [Baton](https://github.com/conductorone/baton-sdk) to learn more about the project in general.
 
 # Getting Started
 
@@ -21,13 +21,12 @@ baton resources
 
 ```
 docker run --rm -v $(pwd):/out public.ecr.aws/conductorone/baton-mysql:latest -f "/out/sync.c1z" --connection-string "baton:baton-password@tcp(127.0.0.1:3306)/"
-docker run --rm -v $(pwd):/out ghcr.io/conductorone/baton:latest -f "/out/sync.c1z" resources
 ```
 
 ## source
 
 ```
-go install github.com/conductorone/baton/cmd/baton@main
+git clone --depth 1 https://github.com/ConductorOne/baton-sdk && (cd baton-sdk && go install ./cmd/baton)
 go install github.com/conductorone/baton-mysql/cmd/baton-mysql@main
 
 baton-mysql --connection-string "baton:baton-password@tcp(127.0.0.1:3306)/"
