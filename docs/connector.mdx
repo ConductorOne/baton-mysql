@@ -197,9 +197,11 @@ The supported environment variables are:
 - **BATON_CONNECTION_STRING** (required): MySQL connection string in DSN format, e.g. `user:password@tcp(host:3306)/`
 - **BATON_SKIP_DATABASE**: Comma-separated list of database names to exclude from the sync.
 - **BATON_EXPAND_COLUMNS**: Comma-separated list of tables (in `db.table` format) whose column-level privileges should be surfaced as individual entitlements.
-- **BATON_COLLAPSE_USERS**: When `true`, combines `user@host` pairs that share the same username into a single identity. Enabling it on a connector that has already synced reduces its account and grant counts, so ConductorOne holds the next sync until an administrator clicks **Confirm changes** on the connector page.
+- **BATON_COLLAPSE_USERS**: When `true`, combines `user@host` pairs that share the same username into a single identity.
 
 {/* AUTO-GENERATED:END - config-params */}
+
+Enabling `BATON_COLLAPSE_USERS` on a connector that has already synced lowers its account and grant counts, so C1 holds the next sync until an administrator clicks **Confirm changes** on the connector page.
 
 To let ConductorOne provision access with this connector, add the following line to the secret's `stringData`. Without it, the connector syncs but rejects grant, revoke, account creation, and account deletion requests.
 
