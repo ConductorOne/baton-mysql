@@ -201,7 +201,7 @@ The supported environment variables are:
 
 {/* AUTO-GENERATED:END - config-params */}
 
-Enabling `BATON_COLLAPSE_USERS` on a connector that has already synced lowers its account and grant counts, so C1 holds the next sync until an administrator clicks **Confirm changes** on the connector page.
+Enabling `BATON_COLLAPSE_USERS` on a connector that has already synced merges accounts that share a username across hosts, which can lower its account and grant counts. If C1 detects a grant drop, it holds the next sync until an administrator clicks **Confirm changes** on the connector page.
 
 To let ConductorOne provision access with this connector, add the following line to the secret's `stringData`. Without it, the connector syncs but rejects grant, revoke, account creation, and account deletion requests.
 
