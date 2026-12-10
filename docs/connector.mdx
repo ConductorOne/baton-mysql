@@ -27,7 +27,7 @@ The MySQL connector syncs the following resources:
 
 - Roles are synced and their privilege assignments can be granted and revoked on **MySQL 8+** only. The role resource type is enabled automatically when a MySQL 8 server is detected.
 - The connector provisions role memberships for users only. It syncs a role granted to another role, but rejects grant and revoke requests for that membership with `can only grant role entitlements to users`.
-- A user who holds a role appears as a grantee of that role's **Role Member** entitlement. Earlier versions of the connector attached role membership grants to the holder instead, so the first sync after upgrading replaces every existing role membership grant in ConductorOne.
+- Each user who holds a role is a grantee of that role's **Role Member** entitlement. After upgrading, the first sync replaces every existing role membership grant in C1.
 - Columns are synced as sub-resources of tables when the `--expand-columns` flag is configured.
 - Provisioning supports user and host names made of letters, digits, spaces, and the characters `_ % . @ : / -`. The connector syncs accounts whose user or host contains any other character, such as a quote or a backslash, but rejects provisioning requests for them with `baton-mysql: unsupported characters in user/host`.
 - The connector syncs the anonymous account (an empty user name) but rejects provisioning requests for it, because a grant to it applies to every user connecting from its host. The error is `baton-mysql: anonymous account ''@'<host>' cannot be provisioned`.
