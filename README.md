@@ -98,7 +98,7 @@ GRANT SELECT (Host, User, Select_priv, Insert_priv, Update_priv,  Delete_priv, C
 GRANT SELECT (FROM_HOST, FROM_USER, TO_HOST, TO_USER, WITH_ADMIN_OPTION) ON mysql.role_edges TO conductorone;
 ```
 
-3. Grant your new user `SELECT` on all databases. This grant is required: the connector uses it to list databases and introspect their schemas, and it covers `mysql.proxies_priv`, which the column grants above do not include. Scoping it to individual schemas instead fails the sync. The connector does not read the data in your tables.
+3. Grant your new user `SELECT` on all databases. This grant is required: the connector uses it to list databases and introspect their schemas, and it covers `mysql.proxies_priv`, which the column grants above do not include. If the connector cannot read `mysql.proxies_priv`, the sync fails rather than omitting proxy grants. The connector does not read the data in your tables.
 
 ```mysql
 GRANT SELECT ON *.* TO conductorone;

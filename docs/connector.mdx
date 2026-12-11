@@ -26,6 +26,8 @@ The MySQL connector syncs the following resources:
 **Notes:**
 
 - Roles are synced and their privilege assignments can be granted and revoked on **MySQL 8+** only. The role resource type is enabled automatically when a MySQL 8 server is detected.
+- The connector grants role memberships to users only. It syncs a role granted to another role and rejects grant requests for that membership with `can only grant role entitlements to users`, but a revoke request for a synced role-to-role membership removes it.
+- Each user who holds a role is a grantee of that role's **Role Member** entitlement. After upgrading, the first sync replaces every existing role membership grant in C1.
 - Columns are synced as sub-resources of tables when the `--expand-columns` flag is configured.
 - Provisioning supports user and host names made of letters, digits, spaces, and the characters `_ % . @ : / -`. The connector syncs accounts whose user or host contains any other character, such as a quote or a backslash, but rejects provisioning requests for them with `baton-mysql: unsupported characters in user/host`.
 - The connector syncs the anonymous account (an empty user name) but rejects provisioning requests for it, because a grant to it applies to every user connecting from its host. The error is `baton-mysql: anonymous account ''@'<host>' cannot be provisioned`.
@@ -101,7 +103,7 @@ The MySQL connector syncs the following resources:
     ```
   </Step>
   <Step>
-    Grant `SELECT` on all databases. This grant is required: the connector uses it to list databases and introspect their schemas, and it covers `mysql.proxies_priv`, which the column grants above do not include. The connector does not read the data in your tables.
+    Grant `SELECT` on all databases. This grant is required: the connector uses it to list databases and introspect their schemas, and it covers `mysql.proxies_priv`, which the column grants above do not include. If the connector cannot read `mysql.proxies_priv`, the sync fails rather than omitting proxy grants. The connector does not read the data in your tables.
 
     ```sql
     GRANT SELECT ON *.* TO conductorone;
@@ -203,6 +205,8 @@ The supported environment variables are:
 - **BATON_COLLAPSE_USERS**: When `true`, combines `user@host` pairs that share the same username into a single identity.
 
 {/* AUTO-GENERATED:END - config-params */}
+
+Enabling `BATON_COLLAPSE_USERS` on a connector that has already synced merges accounts that share a username across hosts, which can lower its account and grant counts. If C1 detects a grant drop, it holds the next sync until an administrator clicks **Confirm changes** on the connector page.
 
 To let ConductorOne provision access with this connector, add the following line to the secret's `stringData`. Without it, the connector syncs but rejects grant, revoke, account creation, and account deletion requests.
 
