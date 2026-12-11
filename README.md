@@ -98,13 +98,13 @@ GRANT SELECT (Host, User, Select_priv, Insert_priv, Update_priv,  Delete_priv, C
 GRANT SELECT (FROM_HOST, FROM_USER, TO_HOST, TO_USER, WITH_ADMIN_OPTION) ON mysql.role_edges TO conductorone;
 ```
 
-3. If you set `--sync-routine-grants` (or `BATON_SYNC_ROUTINE_GRANTS=true`), grant read access to the routine privilege table. This grant alone does not make routines visible to the connector, so routines and their grants also need the `SELECT ON *.*` grant in step 4:
+3. If you set `--sync-routine-grants` (or `BATON_SYNC_ROUTINE_GRANTS=true`), the connector reads the routine privilege table. The `SELECT ON *.*` grant in step 4 already covers it; an account scoped more narrowly needs this grant:
 
 ```mysql
 GRANT SELECT (Host, User, Db, Routine_name, Routine_type, Proc_priv) ON mysql.procs_priv TO conductorone;
 ```
 
-4. Grant your new user `SELECT` on all databases. The connector does not read any data within the databases, but `SELECT` is required in order to introspect the various schemas. Routines and their grants sync only with `SELECT ON *.*`: with `SELECT` granted on individual databases, the sync completes without any routines or routine grants and logs no warning.
+4. Grant your new user `SELECT` on all databases. The connector does not read any data within the databases, but `SELECT` is required in order to introspect the various schemas. The connector lists routines from `information_schema.ROUTINES`, which shows an account only the routines it can see (see the [MySQL reference](https://dev.mysql.com/doc/refman/8.0/en/information-schema-routines-table.html)). With `SELECT` granted on individual databases only, routines the account holds no privilege on are missing from the sync, and the sync logs no warning.
 
 ```mysql
 GRANT SELECT ON *.* TO conductorone;
@@ -128,7 +128,7 @@ GRANT PROXY ON 'app_role'@'%' TO conductorone WITH GRANT OPTION;
 
 The connector syncs, but does not provision, accounts whose user or host contains a character other than letters, digits, spaces and `_ % . @ : / -`, and the anonymous account (empty user name).
 
-When a schema holds a stored procedure and a stored function with the same name, the connector does not sync privileges on that name and rejects grant and revoke requests for it, for example with `db1.dup1 is both a procedure and a function, so the routine to act on is ambiguous: FUNCTION, PROCEDURE`. Routines whose name is unique within their schema are unaffected.
+When a schema holds a stored procedure and a stored function with the same name, the connector does not sync privileges on that name and rejects grant and revoke requests for it, for example with `db1.dup1 is both a procedure and a function, so the routine to act on is ambiguous: FUNCTION, PROCEDURE`. The sync logs a warning naming the routine; rename one of the two to sync its privileges. Routines whose name is unique within their schema are unaffected.
 
 # Contributing, Support and Issues
 

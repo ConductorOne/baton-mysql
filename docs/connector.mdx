@@ -29,7 +29,7 @@ The MySQL connector syncs the following resources:
 - Columns are synced as sub-resources of tables when the `--expand-columns` flag is configured.
 - Provisioning supports user and host names made of letters, digits, spaces, and the characters `_ % . @ : / -`. The connector syncs accounts whose user or host contains any other character, such as a quote or a backslash, but rejects provisioning requests for them with `baton-mysql: unsupported characters in user/host`.
 - The connector syncs the anonymous account (an empty user name) but rejects provisioning requests for it, because a grant to it applies to every user connecting from its host. The error is `baton-mysql: anonymous account ''@'<host>' cannot be provisioned`.
-- When a schema holds a stored procedure and a stored function with the same name, the connector does not sync privileges on that name and rejects grant and revoke requests for it, for example with `db1.dup1 is both a procedure and a function, so the routine to act on is ambiguous: FUNCTION, PROCEDURE`. Routines whose name is unique within their schema are unaffected.
+- When a schema holds a stored procedure and a stored function with the same name, the connector does not sync privileges on that name and rejects grant and revoke requests for it, for example with `db1.dup1 is both a procedure and a function, so the routine to act on is ambiguous: FUNCTION, PROCEDURE`. The sync logs a warning naming the routine; rename one of the two to sync its privileges. Routines whose name is unique within their schema are unaffected.
 - When C1 creates a MySQL user, the connector generates a random password and returns it to C1. The connector escapes the password according to the server's `sql_mode`, so the password works whether or not `NO_BACKSLASH_ESCAPES` is set.
 
 ## Gather MySQL credentials
@@ -97,14 +97,14 @@ The MySQL connector syncs the following resources:
     ```
   </Step>
   <Step>
-    If you set `BATON_SYNC_ROUTINE_GRANTS`, grant read access to the routine privilege table. This grant alone does not make routines visible to the connector, so routines and their grants also need the `SELECT` on all databases in the next step:
+    If you set `BATON_SYNC_ROUTINE_GRANTS`, the connector reads the routine privilege table. The `SELECT` on all databases in the next step already covers it; an account scoped more narrowly needs this grant:
 
     ```sql
     GRANT SELECT (Host, User, Db, Routine_name, Routine_type, Proc_priv) ON mysql.procs_priv TO conductorone;
     ```
   </Step>
   <Step>
-    Grant `SELECT` on all databases. This grant is required: the connector uses it to list databases, introspect their schemas, and see stored procedures and functions, and it covers `mysql.proxies_priv`, which the column grants above do not include. With `SELECT` granted on individual databases only, the sync completes without any routines or routine grants and logs no warning. The connector does not read the data in your tables.
+    Grant `SELECT` on all databases. This grant is required: the connector uses it to list databases, introspect their schemas, and see stored procedures and functions, and it covers `mysql.proxies_priv`, which the column grants above do not include. The connector lists routines from `information_schema.ROUTINES`, which shows an account only the routines it can see, so with `SELECT` granted on individual databases only, routines the account holds no privilege on are missing from the sync and the sync logs no warning. The connector does not read the data in your tables.
 
     ```sql
     GRANT SELECT ON *.* TO conductorone;
