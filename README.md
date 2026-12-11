@@ -38,7 +38,7 @@ baton resources
 
 `baton-mysql` will sync information about the following MySQL resources:
 
-- Uses
+- Users
 - Roles
 - Servers
 - Routines
@@ -98,13 +98,13 @@ GRANT SELECT (Host, User, Select_priv, Insert_priv, Update_priv,  Delete_priv, C
 GRANT SELECT (FROM_HOST, FROM_USER, TO_HOST, TO_USER, WITH_ADMIN_OPTION) ON mysql.role_edges TO conductorone;
 ```
 
-3. If you set `--sync-routine-grants` (or `BATON_SYNC_ROUTINE_GRANTS=true`), grant read access to the routine privilege table.
+3. If you set `--sync-routine-grants` (or `BATON_SYNC_ROUTINE_GRANTS=true`), grant read access to the routine privilege table. This grant alone does not make routines visible to the connector, so routines and their grants also need the `SELECT ON *.*` grant in step 4:
 
 ```mysql
 GRANT SELECT (Host, User, Db, Routine_name, Routine_type, Proc_priv) ON mysql.procs_priv TO conductorone;
 ```
 
-4. Grant your new user SELECT on each of the databases that you would like the connector to scan. In all likelihood, you will want this to be all databases. The connector does not look at any data within the databases, but `SELECT` is required in order to introspect the various schemas.
+4. Grant your new user `SELECT` on all databases. The connector does not read any data within the databases, but `SELECT` is required in order to introspect the various schemas. Routines and their grants sync only with `SELECT ON *.*`: with `SELECT` granted on individual databases, the sync completes without any routines or routine grants and logs no warning.
 
 ```mysql
 GRANT SELECT ON *.* TO conductorone;
@@ -127,6 +127,8 @@ GRANT PROXY ON 'app_role'@'%' TO conductorone WITH GRANT OPTION;
 ```
 
 The connector syncs, but does not provision, accounts whose user or host contains a character other than letters, digits, spaces and `_ % . @ : / -`, and the anonymous account (empty user name).
+
+When a schema holds a stored procedure and a stored function with the same name, the connector does not sync privileges on that name and rejects grant and revoke requests for it, for example with `db1.dup1 is both a procedure and a function, so the routine to act on is ambiguous: FUNCTION, PROCEDURE`. Routines whose name is unique within their schema are unaffected.
 
 # Contributing, Support and Issues
 
