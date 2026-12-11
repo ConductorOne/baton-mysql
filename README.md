@@ -104,7 +104,7 @@ GRANT SELECT (FROM_HOST, FROM_USER, TO_HOST, TO_USER, WITH_ADMIN_OPTION) ON mysq
 GRANT SELECT (Host, User, Db, Routine_name, Routine_type, Proc_priv) ON mysql.procs_priv TO conductorone;
 ```
 
-4. Grant your new user `SELECT` on all databases. The connector does not read any data within the databases, but `SELECT` is required in order to introspect the various schemas. The connector lists routines from `information_schema.ROUTINES`, which shows an account only the routines it can see (see the [MySQL reference](https://dev.mysql.com/doc/refman/8.0/en/information-schema-routines-table.html)). With `SELECT` granted on individual databases only, routines the account holds no privilege on are missing from the sync, and the sync logs no warning.
+4. Grant your new user `SELECT` on all databases. This grant is required: the connector uses it to list databases and introspect their schemas, and it covers `mysql.proxies_priv`, which the column grants above do not include. If the connector cannot read `mysql.proxies_priv`, the sync fails rather than omitting proxy grants. The connector lists routines from `information_schema.ROUTINES`, which shows an account only the routines it can see (see the [MySQL reference](https://dev.mysql.com/doc/refman/8.0/en/information-schema-routines-table.html)). With `SELECT` granted on individual databases only, routines the account holds no privilege on are missing from the sync, and the sync logs no warning. The connector does not read the data in your tables.
 
 ```mysql
 GRANT SELECT ON *.* TO conductorone;
@@ -127,6 +127,13 @@ GRANT PROXY ON 'app_role'@'%' TO conductorone WITH GRANT OPTION;
 ```
 
 The connector syncs, but does not provision, accounts whose user or host contains a character other than letters, digits, spaces and `_ % . @ : / -`, and the anonymous account (empty user name).
+
+Grant and revoke also have these limits:
+
+- Database, table, column, and routine names must be made of letters, digits, and `_`.
+- The connector provisions a server privilege only when the server lists it in `SHOW PRIVILEGES`, so plugin privileges such as `FIREWALL ADMIN *.*` fail with `unrecognized privilege` on a MySQL 8 server without the plugin. The connector rejects the server's `PROXY *.*` and `GRANT PROXY *.*` entitlements and provisions proxy access through a role's `PROXY <role>` entitlement instead.
+- Revoking a server's `GRANT <PRIVILEGE> *.*` entitlement removes the privilege together with its grant option.
+- A column's `GRANT (<column>)` entitlement grants and revokes `SELECT`, `INSERT`, `UPDATE`, and `REFERENCES` together. After the next sync the account appears on those four column entitlements and not on `GRANT (<column>)`.
 
 When a schema holds a stored procedure and a stored function with the same name, the connector does not sync privileges on that name and rejects grant and revoke requests for it, for example with `db1.dup1 is both a procedure and a function, so the routine to act on is ambiguous: FUNCTION, PROCEDURE`. The sync logs a warning naming the routine; rename one of the two to sync its privileges. Routines whose name is unique within their schema are unaffected.
 

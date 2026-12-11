@@ -83,18 +83,15 @@ func (c *Client) ListColumns(ctx context.Context, parentResourceID *v2.ResourceI
 	return ret, nextPageToken, nil
 }
 
-// If the privilege is "grant", it grants SELECT, INSERT, UPDATE, and REFERENCES privileges.
 func (c *Client) GrantColumnPrivilege(ctx context.Context, table string, column string, user string, privilege string) error {
 	userGrant, err := quoteAccounts(user)
 	if err != nil {
 		return err
 	}
 
-	var privileges []string
-	if strings.ToLower(privilege) == "grant" {
-		privileges = []string{"SELECT", "INSERT", "UPDATE", "REFERENCES"}
-	} else {
-		privileges = []string{strings.ToUpper(privilege)}
+	privileges, err := c.ColumnPrivileges(ctx, privilege)
+	if err != nil {
+		return err
 	}
 
 	escapedTable, err := escapeMySQLIdent(table)
@@ -124,11 +121,9 @@ func (c *Client) RevokeColumnPrivilege(ctx context.Context, table string, column
 		return err
 	}
 
-	var privileges []string
-	if strings.ToLower(privilege) == "grant" {
-		privileges = []string{"SELECT", "INSERT", "UPDATE", "REFERENCES"}
-	} else {
-		privileges = []string{strings.ToUpper(privilege)}
+	privileges, err := c.ColumnPrivileges(ctx, privilege)
+	if err != nil {
+		return err
 	}
 
 	escapedTable, err := escapeMySQLIdent(table)

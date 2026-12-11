@@ -9,6 +9,8 @@ import (
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
 	"github.com/conductorone/baton-sdk/pkg/annotations"
 	"github.com/conductorone/baton-sdk/pkg/pagination"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type databaseSyncer struct {
@@ -79,7 +81,10 @@ func newDatabaseSyncer(c *client.Client, skipDbs map[string]struct{}) *databaseS
 }
 
 func (s *databaseSyncer) Grant(ctx context.Context, principal *v2.Resource, entitlement *v2.Entitlement) (annotations.Annotations, error) {
-	privilege, database := extractDatabasePrivilegeAndDb(entitlement.Id)
+	privilege, database, err := extractDatabasePrivilegeAndDb(entitlement.Id)
+	if err != nil {
+		return nil, err
+	}
 
 	userStr, err := principalAccount(principal.Id)
 	if err != nil {
@@ -95,7 +100,10 @@ func (s *databaseSyncer) Grant(ctx context.Context, principal *v2.Resource, enti
 }
 
 func (s *databaseSyncer) Revoke(ctx context.Context, grant *v2.Grant) (annotations.Annotations, error) {
-	privilege, database := extractDatabasePrivilegeAndDb(grant.Entitlement.Id)
+	privilege, database, err := extractDatabasePrivilegeAndDb(grant.Entitlement.Id)
+	if err != nil {
+		return nil, err
+	}
 
 	userStr, err := principalAccount(grant.Principal.Id)
 	if err != nil {
@@ -110,15 +118,15 @@ func (s *databaseSyncer) Revoke(ctx context.Context, grant *v2.Grant) (annotatio
 	return nil, nil
 }
 
-func extractDatabasePrivilegeAndDb(entitlementID string) (string, string) {
-	parts := strings.Split(entitlementID, ":")
-	if len(parts) < 4 {
-		return "", ""
+// extractDatabasePrivilegeAndDb splits "entitlement:<privilege>:database:<name>" into
+// the privilege slug and the database. The name is taken whole rather than as one more
+// colon-separated field, because a database name may itself hold the colon the ID is
+// joined with, and a truncated name is a different database that exists.
+func extractDatabasePrivilegeAndDb(entitlementID string) (string, string, error) {
+	parts := strings.SplitN(entitlementID, ":", 4)
+	if len(parts) != 4 || parts[1] == "" || parts[3] == "" {
+		return "", "", status.Errorf(codes.InvalidArgument, "baton-mysql: invalid entitlement ID: %s", entitlementID)
 	}
 
-	privilegePart := parts[1]
-	database := parts[3]
-	priv := strings.ToUpper(strings.ReplaceAll(privilegePart, "_", " "))
-
-	return priv, database
+	return parts[1], parts[3], nil
 }

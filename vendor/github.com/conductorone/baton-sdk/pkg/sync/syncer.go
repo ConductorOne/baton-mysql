@@ -1,12 +1,16 @@
 package sync //nolint:revive,nolintlint // we can't change the package name for backwards compatibility
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"iter"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	native_sync "sync"
 	"sync/atomic"
@@ -149,11 +153,8 @@ type syncer struct {
 	storeAttachErr error
 	// cfg is the caller's request: every value set by a With* option and
 	// nothing else, immutable once NewSyncer returns (see config.go).
-	cfg   syncConfig
-	store c1zstore.Store
-	// caps are store's optional capabilities, resolved once by setStore
-	// (see store_caps.go). Always in step with store.
-	caps                   storeCaps
+	cfg                    syncConfig
+	store                  syncBackend
 	externalResourceReader connectorstore.Reader
 	previousSyncReader     connectorstore.Reader
 	// Ingestion-invariant state (see ingest_invariants.go):
@@ -214,34 +215,24 @@ var _ Syncer = (*syncer)(nil)
 // GrantStore.StoreExpandedGrants so the expander package can depend on
 // a single narrow interface without knowing about C1ZStore.
 type expanderStoreAdapter struct {
-	store c1zstore.Store
-	// caps are the store's optional fast paths, resolved once when the
-	// adapter is built (see storeCaps). A nil capability means the engine
-	// does not offer it, and each method below reports that exactly as the
-	// use-site assertion it replaced did. Holding the whole set rather than
-	// one field per capability keeps both construction sites from having to
-	// grow every time the expander learns about another fast path.
-	caps storeCaps
+	store syncBackend
 }
 
-// NewExpanderStore adapts a c1zstore.Store into an expand.ExpanderStore. Use
-// this instead of type-asserting the store, which is unsafe for Pebble — and
-// because this is where the store's optional expansion capabilities are
-// resolved for callers who hand us a bare store. The syncer itself uses
-// (*syncer).expanderStore, which reuses the capabilities it already resolved
-// at attach time.
-func NewExpanderStore(store c1zstore.Store) expand.ExpanderStore {
-	return &expanderStoreAdapter{store: store, caps: resolveStoreCaps(store)}
+// NewExpanderStore adapts a store into an expand.ExpanderStore. The store must
+// satisfy the syncer's backend, which anything dotc1z.NewStore returns does.
+func NewExpanderStore(store c1zstore.Store) (expand.ExpanderStore, error) {
+	if store == nil {
+		return nil, errors.New("NewExpanderStore: store is nil")
+	}
+	backend, ok := store.(syncBackend)
+	if !ok {
+		return nil, fmt.Errorf("NewExpanderStore: store engine %q does not implement the Pebble sync backend the syncer requires", store.Metadata().Engine)
+	}
+	return &expanderStoreAdapter{store: backend}, nil
 }
 
-// expanderStore is the syncer's one construction site for the expansion
-// adapter. It exists so the production expansion path cannot be built with a
-// zero storeCaps by accident: there is no argument to forget, the adapter
-// takes whatever setStore resolved. The adapter is returned by pointer so
-// calls through the expand.ExpanderStore interface do not copy the
-// capability set on every page.
 func (s *syncer) expanderStore() expand.ExpanderStore {
-	return &expanderStoreAdapter{store: s.store, caps: s.caps}
+	return &expanderStoreAdapter{store: s.store}
 }
 
 // persistEntitlementGraphToStore binds the preserved graph to the exact sealed
@@ -250,14 +241,7 @@ func (s *syncer) persistEntitlementGraphToStore(ctx context.Context, syncID stri
 	if g == nil {
 		return
 	}
-	gs := s.caps.entitlementGraph
-	if gs == nil {
-		return
-	}
-	if s.caps.grantDigest == nil {
-		return
-	}
-	digest, found, err := s.caps.grantDigest.GrantGenerationDigest(ctx)
+	digest, found, err := s.store.GrantGenerationDigest(ctx)
 	if err != nil || !found {
 		ctxzap.Extract(ctx).Warn("preserve entitlement graph: sealed grant digest unavailable; graph will not be reusable", zap.Error(err))
 		return
@@ -267,7 +251,7 @@ func (s *syncer) persistEntitlementGraphToStore(ctx context.Context, syncID stri
 		ctxzap.Extract(ctx).Warn("preserve entitlement graph: marshal failed", zap.Error(err))
 		return
 	}
-	if err := gs.PutEntitlementGraphBlob(ctx, data); err != nil {
+	if err := s.store.PutEntitlementGraphBlob(ctx, data); err != nil {
 		ctxzap.Extract(ctx).Warn("preserve entitlement graph: sidecar write failed", zap.Error(err))
 		return
 	}
@@ -309,98 +293,27 @@ func (a *expanderStoreAdapter) StoreExpandedGrants(ctx context.Context, grants .
 }
 
 func (a *expanderStoreAdapter) StoreNewExpandedGrants(ctx context.Context, grants ...*v2.Grant) error {
-	if fast := a.caps.newExpandedGrants; fast != nil {
-		return fast.StoreNewExpandedGrants(ctx, grants...)
-	}
-	return a.store.Grants().StoreExpandedGrants(ctx, grants...)
+	return a.store.StoreNewExpandedGrants(ctx, grants...)
 }
 
 func (a *expanderStoreAdapter) StoreNewExpandedGrantContributions(ctx context.Context, dest *v2.Entitlement, principals []*storage_v3.PrincipalRef, sources []batonGrant.Sources) error {
-	if fast := a.caps.newExpandedContributions; fast != nil {
-		return fast.StoreNewExpandedGrantContributions(ctx, dest, principals, sources)
-	}
-	grants := make([]*v2.Grant, 0, len(principals))
-	for i, principalRef := range principals {
-		principal := resourceFromPrincipalRef(principalRef)
-		grant, err := expand.NewExpandedGrantForStore(dest, principal, sources[i])
-		if err != nil {
-			return err
-		}
-		grants = append(grants, grant)
-	}
-	return a.store.Grants().StoreExpandedGrants(ctx, grants...)
-}
-
-// newExpandedGrantStorer persists caller-proven-new expanded grants without
-// read-before-write, on the store's GrantStore (Pebble). Without it the
-// adapter falls back to StoreExpandedGrants.
-type newExpandedGrantStorer interface {
-	StoreNewExpandedGrants(context.Context, ...*v2.Grant) error
-}
-
-// newExpandedGrantContributionStorer is the contribution-shaped form of
-// newExpandedGrantStorer: it takes destination plus principal refs and skips
-// materializing v2.Grants. Without it the adapter builds the grants itself.
-type newExpandedGrantContributionStorer interface {
-	StoreNewExpandedGrantContributions(context.Context, *v2.Entitlement, []*storage_v3.PrincipalRef, []batonGrant.Sources) error
-}
-
-// expandedGrantLayerStorer is the layer-scoped synthesized-grant layer session
-// surface the store's GrantStore may implement (Pebble). Local interface so
-// the adapter can pass sessions through without importing engine internals.
-type expandedGrantLayerStorer interface {
-	BeginExpandedGrantLayer(ctx context.Context) (bool, error)
-	AddExpandedGrantLayerContributions(ctx context.Context, dest *v2.Entitlement, principals []*storage_v3.PrincipalRef, sources []batonGrant.Sources) error
-	FinishExpandedGrantLayer(ctx context.Context) error
-	AbortExpandedGrantLayer(ctx context.Context) error
+	return a.store.StoreNewExpandedGrantContributions(ctx, dest, principals, sources)
 }
 
 func (a *expanderStoreAdapter) BeginExpandedGrantLayer(ctx context.Context) (bool, error) {
-	if a.caps.expandedGrantLayer != nil {
-		return a.caps.expandedGrantLayer.BeginExpandedGrantLayer(ctx)
-	}
-	return false, nil
+	return a.store.BeginExpandedGrantLayer(ctx)
 }
 
 func (a *expanderStoreAdapter) AddExpandedGrantLayerContributions(ctx context.Context, dest *v2.Entitlement, principals []*storage_v3.PrincipalRef, sources []batonGrant.Sources) error {
-	if a.caps.expandedGrantLayer == nil {
-		return errors.New("expanded grant layer: store does not support layer sessions")
-	}
-	return a.caps.expandedGrantLayer.AddExpandedGrantLayerContributions(ctx, dest, principals, sources)
+	return a.store.AddExpandedGrantLayerContributions(ctx, dest, principals, sources)
 }
 
 func (a *expanderStoreAdapter) FinishExpandedGrantLayer(ctx context.Context) error {
-	if a.caps.expandedGrantLayer == nil {
-		return errors.New("expanded grant layer: store does not support layer sessions")
-	}
-	return a.caps.expandedGrantLayer.FinishExpandedGrantLayer(ctx)
+	return a.store.FinishExpandedGrantLayer(ctx)
 }
 
 func (a *expanderStoreAdapter) AbortExpandedGrantLayer(ctx context.Context) error {
-	if a.caps.expandedGrantLayer != nil {
-		return a.caps.expandedGrantLayer.AbortExpandedGrantLayer(ctx)
-	}
-	return nil
-}
-
-func resourceFromPrincipalRef(ref *storage_v3.PrincipalRef) *v2.Resource {
-	if ref == nil {
-		return nil
-	}
-	var parent *v2.ResourceId
-	if ref.GetParentResourceId() != "" {
-		parent = v2.ResourceId_builder{
-			ResourceType: ref.GetParentResourceTypeId(),
-			Resource:     ref.GetParentResourceId(),
-		}.Build()
-	}
-	return v2.Resource_builder{
-		Id: v2.ResourceId_builder{
-			ResourceType: ref.GetResourceTypeId(),
-			Resource:     ref.GetResourceId(),
-		}.Build(),
-		ParentResourceId: parent,
-	}.Build()
+	return a.store.AbortExpandedGrantLayer(ctx)
 }
 
 func (s *syncer) timedStep(op ActionOp, f func() error) error {
@@ -706,6 +619,13 @@ func isWarning(ctx context.Context, err error) bool {
 	}
 
 	return false
+}
+
+func isActionWarning(ctx context.Context, action *Action, err error) bool {
+	if action != nil && action.Op == SyncResourcesOp && (action.ParentResourceTypeID == "" || action.ParentResourceID == "") {
+		return false
+	}
+	return isWarning(ctx, err)
 }
 
 func (s *syncer) startOrResumeSync(ctx context.Context) (string, bool, error) {
@@ -1808,14 +1728,6 @@ func (s *syncer) listExternalResourcesForResourceType(ctx context.Context, resou
 	return resources, nil
 }
 
-type resourceRecordDeleter interface {
-	DeleteResourceRecord(ctx context.Context, resourceTypeID, resourceID string) error
-}
-
-type entitlementRecordDeleter interface {
-	DeleteEntitlementByRefs(ctx context.Context, entitlement *v2.Entitlement) error
-}
-
 // deleteStaleExternalPrincipals reconciles principal rows copied by an earlier
 // attempt before writing the external source's current answer. Checkpoint
 // resume deliberately retains completed writes, so without this pass a
@@ -1831,12 +1743,6 @@ func (s *syncer) deleteStaleExternalPrincipals(
 		currentIDs[id.GetResourceType()+"\x00"+id.GetResource()] = struct{}{}
 	}
 
-	resourceDeleter := s.caps.resourceDeleter
-	entitlementDeleter := s.caps.entitlementDeleter
-	grantDeleter := s.caps.grantRefsDeleter
-	canDeleteResources := resourceDeleter != nil
-	canDeleteEntitlements := entitlementDeleter != nil
-	canDeleteGrants := grantDeleter != nil
 	var staleIDs []*v2.ResourceId
 	pageToken := ""
 	for {
@@ -1863,15 +1769,6 @@ func (s *syncer) deleteStaleExternalPrincipals(
 		}
 	}
 	if len(staleIDs) == 0 {
-		return nil
-	}
-	if !canDeleteResources || !canDeleteEntitlements || !canDeleteGrants {
-		ctxzap.Extract(ctx).Warn(
-			"stale external principal reconciliation is unavailable for this storage engine",
-			zap.Bool("resource_delete_supported", canDeleteResources),
-			zap.Bool("entitlement_delete_supported", canDeleteEntitlements),
-			zap.Bool("grant_delete_supported", canDeleteGrants),
-		)
 		return nil
 	}
 
@@ -1917,18 +1814,18 @@ func (s *syncer) deleteStaleExternalPrincipals(
 	}
 
 	for _, grant := range staleGrants {
-		if err := grantDeleter.DeleteGrantByRefs(ctx, grant); err != nil {
+		if err := s.store.DeleteGrantByRefs(ctx, grant); err != nil {
 			return fmt.Errorf("delete grant for stale external principal: %w", err)
 		}
 	}
 	for _, entitlement := range staleEntitlements {
-		if err := entitlementDeleter.DeleteEntitlementByRefs(ctx, entitlement); err != nil {
+		if err := s.store.DeleteEntitlementByRefs(ctx, entitlement); err != nil {
 			return fmt.Errorf("delete entitlement for stale external principal %s: %w",
 				entitlement.GetId(), err)
 		}
 	}
 	for _, id := range staleIDs {
-		if err := resourceDeleter.DeleteResourceRecord(ctx, id.GetResourceType(), id.GetResource()); err != nil {
+		if err := s.store.DeleteResourceRecord(ctx, id.GetResourceType(), id.GetResource()); err != nil {
 			return fmt.Errorf("delete stale external principal %s/%s: %w",
 				id.GetResourceType(), id.GetResource(), err)
 		}
@@ -2013,25 +1910,18 @@ func (s *syncer) listExternalResourceTypes(ctx context.Context) ([]*v2.ResourceT
 	return resourceTypes, nil
 }
 
-// matchProfileAndExpand implements the generic external-resource key/val
-// expansion originally written for TRAIT_GROUP, now shared by GROUP and any
-// additional trait configured via WithExternalResourceTraits (e.g.
-// TRAIT_APP). The caller must have already confirmed principal matches the
-// grant's key/value pair via externalPrincipalIndex.matchProfile -- this
-// helper does not re-check the profile, so calling it with an unconfirmed
-// principal will unconditionally produce a grant for it. GrantExpandable
-// remapping is optional: a matching non-expandable grant must still be
-// rewritten to the external principal, just without a remapped
-// GrantExpandable annotation.
-func (s *syncer) matchProfileAndExpand(
+// rewriteGrantForExternalPrincipal does not check that principal matched the
+// carrier. Failing to bid the carrier principal returns a nil grant and no error.
+func (s *syncer) rewriteGrantForExternalPrincipal(
 	ctx context.Context,
 	l *zap.Logger,
 	grant *v2.Grant,
 	principal *v2.Resource,
+	filteredAnnos []*anypb.Any,
 	expandableAnno *v2.GrantExpandable,
 	expandableEntitlementsResourceMap map[string][]string,
 ) (*v2.Grant, error) {
-	newGrant := newGrantForExternalPrincipal(grant, principal)
+	newGrant := newGrantForExternalPrincipal(grant, principal, filteredAnnos)
 	if expandableAnno == nil {
 		return newGrant, nil
 	}
@@ -2043,15 +1933,21 @@ func (s *syncer) matchProfileAndExpand(
 	}
 
 	newExpandableEntitlementIDs := make([]string, 0)
+	principalID := principal.GetId()
 	for _, slug := range expandableEntitlementsResourceMap[groupPrincipalBID] {
 		newExpandableEntId := entitlement.NewEntitlementID(principal, slug)
-		_, err := s.store.GetEntitlement(ctx, reader_v2.EntitlementsReaderServiceGetEntitlementRequest_builder{EntitlementId: newExpandableEntId}.Build())
+		got, err := s.store.GetEntitlement(ctx, reader_v2.EntitlementsReaderServiceGetEntitlementRequest_builder{EntitlementId: newExpandableEntId}.Build())
 		if err != nil {
 			if status.Code(err) == codes.NotFound {
 				l.Error("found no entitlement with entitlement id generated from external source sync", zap.Any("entitlementId", newExpandableEntId))
 				continue
 			}
 			return nil, err
+		}
+		gotResourceID := got.GetEntitlement().GetResource().GetId()
+		if gotResourceID.GetResourceType() != principalID.GetResourceType() || gotResourceID.GetResource() != principalID.GetResource() {
+			l.Error("entitlement id generated from external source sync belongs to another resource", zap.Any("entitlementId", newExpandableEntId))
+			continue
 		}
 		newExpandableEntitlementIDs = append(newExpandableEntitlementIDs, newExpandableEntId)
 	}
@@ -2074,6 +1970,58 @@ func (s *syncer) matchProfileAndExpand(
 const externalMatchProgressLogInterval = 100_000
 
 const externalMatchGrantPutChunk = 100_000
+
+const (
+	externalMatchProgressFact = "sync.external_match.progress"
+	externalMatchProgressIdle = "idle"
+)
+
+func externalMatchProgressWritesDone(syncID, digest string) string {
+	return "writes_done:" + syncID + ":" + digest
+}
+
+func externalMatchProgressForThisSync(value, syncID string) bool {
+	if syncID == "" {
+		return false
+	}
+	prefix := "writes_done:" + syncID
+	return value == prefix || strings.HasPrefix(value, prefix+":")
+}
+
+func externalMatchInputsDigest(principals []*v2.Resource, traits map[v2.ResourceType_Trait]bool, entitlementFilter string) (string, error) {
+	opts := proto.MarshalOptions{Deterministic: true}
+	parts := make([][]byte, 0, len(principals))
+	for _, principal := range principals {
+		raw, err := opts.Marshal(principal)
+		if err != nil {
+			return "", err
+		}
+		sum := sha256.Sum256(raw)
+		parts = append(parts, append([]byte(nil), sum[:]...))
+	}
+	slices.SortFunc(parts, bytes.Compare)
+	h := sha256.New()
+	for _, part := range parts {
+		_, _ = h.Write(part)
+	}
+	traitVals := make([]int32, 0, len(traits))
+	for trait := range traits {
+		traitVals = append(traitVals, int32(trait))
+	}
+	slices.Sort(traitVals)
+	var num []byte
+	num = strconv.AppendInt(num, int64(len(traitVals)), 10)
+	_, _ = h.Write(num)
+	_, _ = h.Write([]byte{0})
+	for _, trait := range traitVals {
+		num = strconv.AppendInt(num[:0], int64(trait), 10)
+		_, _ = h.Write(num)
+		_, _ = h.Write([]byte{0})
+	}
+	filterSum := sha256.Sum256([]byte(entitlementFilter))
+	_, _ = h.Write(filterSum[:])
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
 
 func (s *syncer) processGrantsWithExternalPrincipals(ctx context.Context, principals []*v2.Resource) error {
 	ctx, span := tracer.Start(ctx, "processGrantsWithExternalPrincipals")
@@ -2162,9 +2110,37 @@ func (s *syncer) processGrantsWithExternalPrincipals(ctx context.Context, princi
 	}
 
 	grantsToDelete := make([]*v2.Grant, 0, len(externalMatchGrants))
-	newGrantIDs := mapset.NewSet[string]()
+	carrierKeys := mapset.NewSet[grantRefsKey]()
+	for _, ga := range externalMatchGrants {
+		carrierKeys.Add(grantRefsKeyOf(ga.Grant))
+	}
+	facts, factErr := s.store.LedgerFacts(ctx)
+	if factErr != nil {
+		err = factErr
+		return err
+	}
+	if len(externalMatchGrants) == 0 {
+		if externalMatchProgressForThisSync(facts[externalMatchProgressFact], s.syncID) {
+			err = s.store.PutLedgerFacts(ctx, map[string]string{
+				externalMatchProgressFact: externalMatchProgressIdle,
+			})
+		}
+		return err
+	}
+	inputsDigest, digestErr := externalMatchInputsDigest(principals, matchTraits, s.cfg.externalResourceEntitlementIdFilter)
+	if digestErr != nil {
+		err = digestErr
+		return err
+	}
+	doneValue := externalMatchProgressWritesDone(s.syncID, inputsDigest)
+	resume := s.syncID != "" && facts[externalMatchProgressFact] == doneValue
 	expandedBuf := make([]*v2.Grant, 0, putChunk)
 	expandedCount := 0
+	type deferredOutput struct {
+		grant *v2.Grant
+		own   bool
+	}
+	deferred := make(map[grantRefsKey]deferredOutput)
 
 	flushExpanded := func() error {
 		if len(expandedBuf) == 0 {
@@ -2180,7 +2156,6 @@ func (s *syncer) processGrantsWithExternalPrincipals(ctx context.Context, princi
 		return nil
 	}
 	addExpanded := func(g *v2.Grant) error {
-		newGrantIDs.Add(g.GetId())
 		expandedBuf = append(expandedBuf, g)
 		expandedCount++
 		if expandedCount%externalMatchProgressLogInterval == 0 {
@@ -2195,10 +2170,65 @@ func (s *syncer) processGrantsWithExternalPrincipals(ctx context.Context, princi
 		}
 		return flushExpanded()
 	}
+	routeOutput := func(carrierIndex int, output *v2.Grant) error {
+		carrier := externalMatchGrants[carrierIndex].Grant
+		key := grantRefsKeyOf(output)
+		if !carrierKeys.ContainsOne(key) {
+			if resume {
+				return nil
+			}
+			return addExpanded(output)
+		}
+		own := key == grantRefsKeyOf(carrier)
+		if prev, ok := deferred[key]; ok && prev.own && !own {
+			return nil
+		}
+		deferred[key] = deferredOutput{grant: output, own: own}
+		return nil
+	}
 
-	for _, ga := range externalMatchGrants {
+	for carrierIndex, ga := range externalMatchGrants {
 		grant := ga.Grant
 		annos := annotations.Annotations(grant.GetAnnotations())
+		filteredAnnos := withoutExternalMatchAnnotations(grant.GetAnnotations())
+
+		// Expansion annotation (may be nil for non-expandable grants).
+		expandableAnno := ga.Annotation
+		expandableEntitlementsResourceMap := make(map[string][]string)
+		if expandableAnno != nil {
+			plainIDPrefix := entitlement.NewEntitlementID(grant.GetPrincipal(), "")
+			for _, entId := range expandableAnno.GetEntitlementIds() {
+				parsedEnt, err := bid.ParseEntitlementBid(entId)
+				var resourceBID, slug string
+				if err != nil {
+					var ok bool
+					slug, ok = strings.CutPrefix(entId, plainIDPrefix)
+					if !ok || slug == "" {
+						l.Error("error parsing expandable entitlement bid", zap.Any("entitlementId", entId))
+						continue
+					}
+					resourceBID, err = bid.MakeBid(grant.GetPrincipal())
+					if err != nil {
+						l.Error("error making resource bid", zap.Any("grant.Principal", grant.GetPrincipal()))
+						continue
+					}
+				} else {
+					resourceBID, err = bid.MakeBid(parsedEnt.GetResource())
+					if err != nil {
+						l.Error("error making resource bid", zap.Any("parsedEnt.Resource", parsedEnt.GetResource()))
+						continue
+					}
+					slug = parsedEnt.GetSlug()
+				}
+
+				slugs, ok := expandableEntitlementsResourceMap[resourceBID]
+				if !ok {
+					slugs = make([]string, 0)
+				}
+				slugs = append(slugs, slug)
+				expandableEntitlementsResourceMap[resourceBID] = slugs
+			}
+		}
 
 		// Match all
 		matchResourceMatchAllAnno, err := GetExternalResourceMatchAllAnnotation(annos)
@@ -2211,38 +2241,21 @@ func (s *syncer) processGrantsWithExternalPrincipals(ctx context.Context, princi
 				l.Error("unexpected external resource type trait", zap.Any("trait", trait))
 			}
 			for _, principal := range principalsByTrait[trait] {
-				newGrant := newGrantForExternalPrincipal(grant, principal)
-				if err := addExpanded(newGrant); err != nil {
+				newGrant, err := s.rewriteGrantForExternalPrincipal(
+					ctx, l, grant, principal, filteredAnnos,
+					expandableAnno, expandableEntitlementsResourceMap,
+				)
+				if err != nil {
 					return err
+				}
+				if newGrant != nil {
+					if err := routeOutput(carrierIndex, newGrant); err != nil {
+						return err
+					}
 				}
 			}
 			grantsToDelete = append(grantsToDelete, grant)
 			continue
-		}
-
-		// Expansion annotation (may be nil for non-expandable grants).
-		expandableAnno := ga.Annotation
-		expandableEntitlementsResourceMap := make(map[string][]string)
-		if expandableAnno != nil {
-			for _, entId := range expandableAnno.GetEntitlementIds() {
-				parsedEnt, err := bid.ParseEntitlementBid(entId)
-				if err != nil {
-					l.Error("error parsing expandable entitlement bid", zap.Any("entitlementId", entId))
-					continue
-				}
-				resourceBID, err := bid.MakeBid(parsedEnt.GetResource())
-				if err != nil {
-					l.Error("error making resource bid", zap.Any("parsedEnt.Resource", parsedEnt.GetResource()))
-					continue
-				}
-
-				slugs, ok := expandableEntitlementsResourceMap[resourceBID]
-				if !ok {
-					slugs = make([]string, 0)
-				}
-				slugs = append(slugs, parsedEnt.GetSlug())
-				expandableEntitlementsResourceMap[resourceBID] = slugs
-			}
 		}
 
 		// Match by ID
@@ -2252,41 +2265,17 @@ func (s *syncer) processGrantsWithExternalPrincipals(ctx context.Context, princi
 		}
 		if matchResourceMatchIDAnno != nil {
 			if principal, ok := principalMap[matchResourceMatchIDAnno.GetId()]; ok {
-				newGrant := newGrantForExternalPrincipal(grant, principal)
-
-				newGrantAnnos := annotations.Annotations(newGrant.GetAnnotations())
-
-				newExpandableEntitlementIDs := make([]string, 0)
-				if expandableAnno != nil {
-					groupPrincipalBID, err := bid.MakeBid(grant.GetPrincipal())
-					if err != nil {
-						l.Error("error making group principal bid", zap.Error(err), zap.Any("grant.Principal", grant.GetPrincipal()))
-						continue
-					}
-
-					principalEntitlementSlugs := expandableEntitlementsResourceMap[groupPrincipalBID]
-					for _, slug := range principalEntitlementSlugs {
-						newExpandableEntId := entitlement.NewEntitlementID(principal, slug)
-						_, err := s.store.GetEntitlement(ctx, reader_v2.EntitlementsReaderServiceGetEntitlementRequest_builder{EntitlementId: newExpandableEntId}.Build())
-						if err != nil {
-							if status.Code(err) == codes.NotFound {
-								l.Error("found no entitlement with entitlement id generated from external source sync", zap.Any("entitlementId", newExpandableEntId))
-								continue
-							}
-							return err
-						}
-						newExpandableEntitlementIDs = append(newExpandableEntitlementIDs, newExpandableEntId)
-					}
-
-					newExpandableAnno := v2.GrantExpandable_builder{
-						EntitlementIds:  newExpandableEntitlementIDs,
-						Shallow:         expandableAnno.GetShallow(),
-						ResourceTypeIds: expandableAnno.GetResourceTypeIds(),
-					}.Build()
-					newGrantAnnos.Update(newExpandableAnno)
-					newGrant.SetAnnotations(newGrantAnnos)
+				newGrant, err := s.rewriteGrantForExternalPrincipal(
+					ctx, l, grant, principal, filteredAnnos,
+					expandableAnno, expandableEntitlementsResourceMap,
+				)
+				if err != nil {
+					return err
 				}
-				if err := addExpanded(newGrant); err != nil {
+				if newGrant == nil {
+					continue
+				}
+				if err := routeOutput(carrierIndex, newGrant); err != nil {
 					return err
 				}
 			}
@@ -2325,9 +2314,17 @@ func (s *syncer) processGrantsWithExternalPrincipals(ctx context.Context, princi
 					positions = mergePositions(idx.matchUserTraitEmail(matchValue), positions)
 				}
 				for _, i := range positions {
-					newGrant := newGrantForExternalPrincipal(grant, idx.principalAt(i))
-					if err := addExpanded(newGrant); err != nil {
+					newGrant, err := s.rewriteGrantForExternalPrincipal(
+						ctx, l, grant, idx.principalAt(i), filteredAnnos,
+						expandableAnno, expandableEntitlementsResourceMap,
+					)
+					if err != nil {
 						return err
+					}
+					if newGrant != nil {
+						if err := routeOutput(carrierIndex, newGrant); err != nil {
+							return err
+						}
 					}
 				}
 			case matchTraits[trait]:
@@ -2336,7 +2333,7 @@ func (s *syncer) processGrantsWithExternalPrincipals(ctx context.Context, princi
 				// (e.g. TRAIT_APP). A key/val match yields a grant whether or
 				// not the source grant is expandable: expandableAnno only
 				// controls whether the new grant also gets a remapped
-				// GrantExpandable annotation (see matchProfileAndExpand).
+				// GrantExpandable annotation (see rewriteGrantForExternalPrincipal).
 				// No nil check: this case only fires when matchTraits[trait]
 				// is true, and indexByTrait is populated for every key of
 				// matchTraits. The guard in the TRAIT_USER case above is not
@@ -2344,15 +2341,15 @@ func (s *syncer) processGrantsWithExternalPrincipals(ctx context.Context, princi
 				// the grant, which need not be a configured match trait.
 				idx := indexByTrait[trait]
 				for _, i := range idx.matchProfile(matchKey, matchValue) {
-					newGrant, err := s.matchProfileAndExpand(
-						ctx, l, grant, idx.principalAt(i),
+					newGrant, err := s.rewriteGrantForExternalPrincipal(
+						ctx, l, grant, idx.principalAt(i), filteredAnnos,
 						expandableAnno, expandableEntitlementsResourceMap,
 					)
 					if err != nil {
 						return err
 					}
 					if newGrant != nil {
-						if err := addExpanded(newGrant); err != nil {
+						if err := routeOutput(carrierIndex, newGrant); err != nil {
 							return err
 						}
 					}
@@ -2372,81 +2369,126 @@ func (s *syncer) processGrantsWithExternalPrincipals(ctx context.Context, princi
 		zap.Int("grants_to_delete", len(grantsToDelete)),
 	)
 
-	if expandedCount == 0 {
-		err = s.store.PutGrants(ctx)
-		if err != nil {
+	if !resume {
+		if expandedCount == 0 && len(deferred) == 0 {
+			err = s.store.PutGrants(ctx)
+			if err != nil {
+				return err
+			}
+		} else if err = flushExpanded(); err != nil {
 			return err
 		}
-	} else if err = flushExpanded(); err != nil {
-		return err
-	}
-
-	// A grant that was re-issued against a matched principal keeps its row;
-	// only the unmatched originals are deleted.
-	pendingDeletes := make([]*v2.Grant, 0, len(grantsToDelete))
-	for _, grantToDelete := range grantsToDelete {
-		if newGrantIDs.ContainsOne(grantToDelete.GetId()) {
-			continue
+		// The marker is written after every buffered output is flushed and
+		// before the first write that replaces a placeholder row. A resume
+		// that finds it writes no buffered output.
+		if err = s.store.PutLedgerFacts(ctx, map[string]string{
+			externalMatchProgressFact: doneValue,
+		}); err != nil {
+			return err
 		}
-		pendingDeletes = append(pendingDeletes, grantToDelete)
 	}
 
-	if len(pendingDeletes) == 0 {
+	deleteCarriers := func(pending []*v2.Grant) error {
+		if len(pending) == 0 {
+			return nil
+		}
+		// The batch form amortizes the fsync without weakening durability: the
+		// per-grant path commits once per grant with pebble.Sync, so on
+		// network-attached storage this loop cost ~956s for ~90k grants.
+		return s.store.DeleteGrantsByRefs(ctx, pending...)
+	}
+
+	deferredBuf := make([]*v2.Grant, 0, putChunk)
+	flushDeferred := func() error {
+		if len(deferredBuf) == 0 {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.store.PutGrants(ctx, deferredBuf...); err != nil {
+			return err
+		}
+		deferredBuf = deferredBuf[:0]
 		return nil
 	}
-
-	// Prefer the bulk refs-based delete when the store supports it: the
-	// per-grant path commits once per grant with pebble.Sync, so on
-	// network-attached storage this loop cost ~956s for ~90k grants. The
-	// batch form amortizes the fsync without weakening durability.
-	// err is the named value the deferred span reports, so assign it.
-	if batchDeleter := s.caps.grantBatchDeleter; batchDeleter != nil {
-		err = batchDeleter.DeleteGrantsByRefs(ctx, pendingDeletes...)
+	writeDeferred := func() error {
+		for _, ga := range externalMatchGrants {
+			entry, ok := deferred[grantRefsKeyOf(ga.Grant)]
+			if !ok {
+				continue
+			}
+			deferredBuf = append(deferredBuf, entry.grant)
+			if len(deferredBuf) < putChunk {
+				continue
+			}
+			if err := flushDeferred(); err != nil {
+				return err
+			}
+		}
+		return flushDeferred()
+	}
+	if err = writeDeferred(); err != nil {
 		return err
 	}
-
-	// Prefer the refs-based delete (exact structural identity) when the
-	// store supports it; external ids are a lossy external contract and
-	// stores keyed by structural identity cannot always resolve them.
-	refsDeleter := s.caps.grantRefsDeleter
-	for _, grantToDelete := range pendingDeletes {
-		if refsDeleter != nil {
-			err = refsDeleter.DeleteGrantByRefs(ctx, grantToDelete)
-		} else {
-			err = s.store.DeleteGrant(ctx, grantToDelete.GetId())
+	carriersToDelete := make([]*v2.Grant, 0, len(grantsToDelete))
+	for _, grantToDelete := range grantsToDelete {
+		if _, replaced := deferred[grantRefsKeyOf(grantToDelete)]; replaced {
+			continue
 		}
-		if err != nil {
-			return err
-		}
+		carriersToDelete = append(carriersToDelete, grantToDelete)
 	}
-
-	return nil
+	if err = deleteCarriers(carriersToDelete); err != nil {
+		return err
+	}
+	err = s.store.PutLedgerFacts(ctx, map[string]string{
+		externalMatchProgressFact: externalMatchProgressIdle,
+	})
+	return err
 }
 
-// grantByRefsDeleter is the optional store fast path for deleting a grant
-// by its structured refs instead of its lossy public id (Pebble implements
-// it).
-type grantByRefsDeleter interface {
-	DeleteGrantByRefs(ctx context.Context, grant *v2.Grant) error
-}
-
-// grantsByRefsBatchDeleter is the bulk form of grantByRefsDeleter. Stores
-// that implement it delete N grants in a bounded number of commits instead
-// of one durable commit per grant; stores that do not fall through to the
-// per-grant loop unchanged.
-type grantsByRefsBatchDeleter interface {
-	DeleteGrantsByRefs(ctx context.Context, grants ...*v2.Grant) error
-}
-
-func newGrantForExternalPrincipal(grant *v2.Grant, principal *v2.Resource) *v2.Grant {
+func newGrantForExternalPrincipal(grant *v2.Grant, principal *v2.Resource, filteredAnnos []*anypb.Any) *v2.Grant {
 	newGrant := v2.Grant_builder{
 		Entitlement: grant.GetEntitlement(),
 		Principal:   principal,
 		Id:          batonGrant.NewGrantID(principal, grant.GetEntitlement()),
 		Sources:     grant.GetSources(),
-		Annotations: grant.GetAnnotations(),
+		Annotations: filteredAnnos,
 	}.Build()
 	return newGrant
+}
+
+func withoutExternalMatchAnnotations(src []*anypb.Any) []*anypb.Any {
+	annos := make([]*anypb.Any, 0, len(src))
+	for _, anno := range src {
+		if anno.MessageIs(&v2.ExternalResourceMatch{}) ||
+			anno.MessageIs(&v2.ExternalResourceMatchAll{}) ||
+			anno.MessageIs(&v2.ExternalResourceMatchID{}) {
+			continue
+		}
+		annos = append(annos, anno)
+	}
+	return annos
+}
+
+type grantRefsKey struct {
+	entitlementResourceType string
+	entitlementResource     string
+	entitlementID           string
+	principalResourceType   string
+	principalResource       string
+}
+
+func grantRefsKeyOf(grant *v2.Grant) grantRefsKey {
+	entitlementResourceID := grant.GetEntitlement().GetResource().GetId()
+	principalID := grant.GetPrincipal().GetId()
+	return grantRefsKey{
+		entitlementResourceType: entitlementResourceID.GetResourceType(),
+		entitlementResource:     entitlementResourceID.GetResource(),
+		entitlementID:           grant.GetEntitlement().GetId(),
+		principalResourceType:   principalID.GetResourceType(),
+		principalResource:       principalID.GetResource(),
+	}
 }
 
 func GetExternalResourceMatchAllAnnotation(annos annotations.Annotations) (*v2.ExternalResourceMatchAll, error) {
@@ -2500,8 +2542,7 @@ func (s *syncer) expandGrantsForEntitlements(ctx context.Context, action *Action
 	// Create an expander and run a single step.
 	// The expander needs Reader methods (on s.store) plus StoreExpandedGrants
 	// (on s.store.Grants()). s.expanderStore composes them so expand stays
-	// decoupled from C1ZStore and so the adapter carries the capabilities
-	// setStore resolved.
+	// decoupled from C1ZStore.
 	if s.expandDropStats == nil {
 		s.expandDropStats = &expand.DroppedEdgeStats{}
 	}
@@ -2556,21 +2597,21 @@ func (s *syncer) loadStore(ctx context.Context) error {
 	return nil
 }
 
-// setStore is the only way a store is attached to a syncer: it resolves the
-// store's optional capabilities in the same statement, so s.caps can never
-// describe a different store than s.store. Both attach points (NewSyncer for
-// WithConnectorStore, loadStore for WithC1ZPath) go through here, as do the
-// tests that drive a syncer without NewSyncer.
+// setStore is the only way a store is attached to a syncer. Both attach
+// points (NewSyncer for WithConnectorStore, loadStore for WithC1ZPath) go
+// through here, as do the tests that drive a syncer without NewSyncer.
 func (s *syncer) setStore(store c1zstore.Store) {
-	s.store = store
-	s.caps = resolveStoreCaps(store)
+	s.store = nil
 	s.storeAttachErr = nil
 	if store == nil {
 		return
 	}
-	if c1zstore.Engine(store.Metadata().Engine) != c1zstore.EnginePebble || s.caps.pageLedger == nil {
-		s.storeAttachErr = fmt.Errorf("sync store engine %q requires Pebble and PageLedgerStore", store.Metadata().Engine)
+	backend, ok := store.(syncBackend)
+	if !ok || c1zstore.Engine(store.Metadata().Engine) != c1zstore.EnginePebble {
+		s.storeAttachErr = fmt.Errorf("sync store engine %q does not implement the Pebble sync backend the syncer requires", store.Metadata().Engine)
+		return
 	}
+	s.store = backend
 }
 
 // wireCountsDBSizeProvider attaches the store's DBSizeProvider capability
@@ -2578,10 +2619,12 @@ func (s *syncer) setStore(store c1zstore.Store) {
 // and growth delta during long expansions. Idempotent: may be called from
 // both NewSyncer (WithConnectorStore case) and loadStore (WithC1ZPath case).
 func (s *syncer) wireCountsDBSizeProvider() {
-	if s.counts == nil || s.caps.dbSize == nil {
+	if s.counts == nil || s.store == nil {
 		return
 	}
-	s.counts.SetDBSizeProvider(s.caps.dbSize)
+	if p, ok := s.store.(connectorstore.DBSizeProvider); ok {
+		s.counts.SetDBSizeProvider(p)
+	}
 }
 
 // Close closes the store so the c1z is flushed to disk.

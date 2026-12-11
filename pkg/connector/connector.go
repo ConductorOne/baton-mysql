@@ -85,7 +85,7 @@ func (c *Connector) ResourceSyncers(ctx context.Context) []connectorbuilder.Reso
 	}
 
 	if c.client != nil && c.client.IsVersion8() {
-		syncers = append(syncers, newRoleSyncer(c.client, c.skipDbs, c.expandCols, readRoutineGrants))
+		syncers = append(syncers, newRoleSyncer(c.client, c.skipDbs, c.expandCols, c.collapseUsers, readRoutineGrants))
 	}
 
 	if len(c.expandCols) > 0 {
