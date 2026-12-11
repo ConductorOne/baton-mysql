@@ -16,6 +16,7 @@ type roleSyncer struct {
 	client            *client.Client
 	skipDbs           map[string]struct{}
 	expandCols        map[string]struct{}
+	collapseUsers     bool
 	syncRoutineGrants bool
 }
 
@@ -65,7 +66,7 @@ func (s *roleSyncer) Entitlements(ctx context.Context, resource *v2.Resource, pT
 }
 
 func (s *roleSyncer) Grants(ctx context.Context, resource *v2.Resource, pToken *pagination.Token) ([]*v2.Grant, string, annotations.Annotations, error) {
-	grants, err := grantsForUserOrRole(ctx, s.client, resource, s.skipDbs, s.expandCols, false, s.syncRoutineGrants)
+	grants, err := grantsForUserOrRole(ctx, s.client, resource, s.skipDbs, s.expandCols, s.collapseUsers, s.syncRoutineGrants)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -77,6 +78,7 @@ func newRoleSyncer(
 	c *client.Client,
 	skipDbs map[string]struct{},
 	expandCols map[string]struct{},
+	collapseUsers bool,
 	syncRoutineGrants bool,
 ) *roleSyncer {
 	return &roleSyncer{
@@ -84,6 +86,7 @@ func newRoleSyncer(
 		client:            c,
 		skipDbs:           skipDbs,
 		expandCols:        expandCols,
+		collapseUsers:     collapseUsers,
 		syncRoutineGrants: syncRoutineGrants,
 	}
 }
