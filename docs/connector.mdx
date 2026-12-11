@@ -31,6 +31,7 @@ The MySQL connector syncs the following resources:
 - Columns are synced as sub-resources of tables when the `--expand-columns` flag is configured.
 - Provisioning supports user and host names made of letters, digits, spaces, and the characters `_ % . @ : / -`. The connector syncs accounts whose user or host contains any other character, such as a quote or a backslash, but rejects provisioning requests for them with `baton-mysql: unsupported characters in user/host`.
 - The connector syncs the anonymous account (an empty user name) but rejects provisioning requests for it, because a grant to it applies to every user connecting from its host. The error is `baton-mysql: anonymous account ''@'<host>' cannot be provisioned`.
+- When a schema holds a stored procedure and a stored function with the same name, the connector does not sync privileges on that name and rejects grant and revoke requests for it, for example with `db1.dup1 is both a procedure and a function, so the routine to act on is ambiguous: FUNCTION, PROCEDURE`. The sync logs a warning naming the routine; rename one of the two to sync its privileges. Routines whose name is unique within their schema are unaffected.
 - When C1 creates a MySQL user, the connector generates a random password and returns it to C1. The connector escapes the password according to the server's `sql_mode`, so the password works whether or not `NO_BACKSLASH_ESCAPES` is set.
 - The connector provisions a server privilege only when the server lists it in `SHOW PRIVILEGES`. Every MySQL 8 server carries entitlements for privileges that exist only with a plugin or with NDB Cluster: `FIREWALL ADMIN *.*`, `FIREWALL EXEMPT *.*`, `FIREWALL USER *.*`, `SKIP QUERY REWRITE *.*`, `VERSION TOKEN ADMIN *.*`, `NDB STORED USER *.*`, and the `GRANT` variant of each. On a server that does not register the privilege, the connector rejects requests for these entitlements with `unrecognized privilege "<privilege>"`, for example `unrecognized privilege "firewall_admin"`.
 - The connector provisions proxy access through a role's `PROXY <role>` entitlement, and rejects requests for the server's `PROXY *.*` and `GRANT PROXY *.*` entitlements with `proxy is granted on an account, not on *.*`.
@@ -103,14 +104,14 @@ The MySQL connector syncs the following resources:
     ```
   </Step>
   <Step>
-    If you set `BATON_SYNC_ROUTINE_GRANTS`, grant read access to the routine privilege table:
+    If you set `BATON_SYNC_ROUTINE_GRANTS`, the connector reads the routine privilege table. The `SELECT` on all databases in the next step already covers it; an account scoped more narrowly needs this grant:
 
     ```sql
     GRANT SELECT (Host, User, Db, Routine_name, Routine_type, Proc_priv) ON mysql.procs_priv TO conductorone;
     ```
   </Step>
   <Step>
-    Grant `SELECT` on all databases. This grant is required: the connector uses it to list databases and introspect their schemas, and it covers `mysql.proxies_priv`, which the column grants above do not include. If the connector cannot read `mysql.proxies_priv`, the sync fails rather than omitting proxy grants. The connector does not read the data in your tables.
+    Grant `SELECT` on all databases. This grant is required: the connector uses it to list databases, introspect their schemas, and see stored procedures and functions, and it covers `mysql.proxies_priv`, which the column grants above do not include. If the connector cannot read `mysql.proxies_priv`, the sync fails rather than omitting proxy grants. The connector lists routines from `information_schema.ROUTINES`, which shows an account only the routines it can see, so with `SELECT` granted on individual databases only, routines the account holds no privilege on are missing from the sync and the sync logs no warning. The connector does not read the data in your tables.
 
     ```sql
     GRANT SELECT ON *.* TO conductorone;
